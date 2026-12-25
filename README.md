@@ -41,8 +41,8 @@ cargo build --release
 - `SHA256SUMS.txt`
 
 ```powershell
-git tag v0.2.3
-git push origin v0.2.3
+git tag v0.2.4
+git push origin v0.2.4
 ```
 
 应用启动时会读取 GitHub Release 最新版本。发现新版本后会自动通过多条线路下载新的安装程序，校验 SHA-256 后显示更新提示；点击“立即更新”会运行安装程序静默升级并重新启动。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
