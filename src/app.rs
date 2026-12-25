@@ -4,6 +4,7 @@ use crate::model::{
 };
 use crate::scanner::{IconOutcome, ScanOutcome};
 use crate::theme::{self, with_alpha};
+use crate::update::{self, UpdateEvent, UpdatePhase};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, TextureHandle, Vec2};
 #[cfg(windows)]
 use raw_window_handle::HasWindowHandle;
@@ -47,6 +48,11 @@ pub struct MenuApp {
     focus_search: bool,
     maximized: bool,
     borderless_ready: bool,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
+    update_state: UpdatePhase,
+    update_busy: bool,
+    update_dismissed: bool,
 }
 
 impl MenuApp {
@@ -56,6 +62,9 @@ impl MenuApp {
         let cache = load_cache();
         let (scan_tx, scan_rx) = mpsc::channel();
         let (icon_tx, icon_rx) = mpsc::channel();
+        let (update_tx, update_rx) = mpsc::channel();
+        let install_error = update::consume_install_error();
+        let auto_check_updates = config.auto_check_updates;
         let mut app = Self {
             config,
             entries: cache.clone(),
@@ -70,7 +79,12 @@ impl MenuApp {
             status: "正在扫描应用…".to_string(),
             scanning: false,
             last_scan: None,
-            toast: None,
+            toast: install_error.map(|message| {
+                (
+                    format!("上次自动更新失败：{message}"),
+                    Instant::now() + std::time::Duration::from_secs(10),
+                )
+            }),
             icon_load_until: None,
             pending_minimize: false,
             new_name: String::new(),
@@ -82,10 +96,18 @@ impl MenuApp {
             focus_search: false,
             maximized: start_maximized,
             borderless_ready: false,
+            update_tx,
+            update_rx,
+            update_state: UpdatePhase::Idle,
+            update_busy: false,
+            update_dismissed: false,
         };
         app.exclude_text = app.config.exclude_keywords.join(", ");
         cc.egui_ctx.request_repaint();
         app.start_scan();
+        if auto_check_updates {
+            app.start_update_check();
+        }
         app
     }
 
@@ -99,6 +121,83 @@ impl MenuApp {
         std::thread::spawn(move || {
             crate::scanner::run_scan(cfg, cached, tx, itx);
         });
+    }
+
+    fn start_update_check(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.update_dismissed = false;
+        self.update_state = UpdatePhase::Checking;
+        update::spawn_update_job(self.update_tx.clone());
+    }
+
+    fn install_ready_update(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match update::launch_installer(path) {
+            Ok(()) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(message) => {
+                self.update_state = UpdatePhase::Failed(format!("启动更新失败：{message}"));
+                self.show_toast(format!("启动更新失败：{message}"));
+            }
+        }
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.update_rx.try_recv() {
+            match event {
+                UpdateEvent::Checking => {
+                    self.update_busy = true;
+                    self.update_state = UpdatePhase::Checking;
+                }
+                UpdateEvent::UpToDate => {
+                    self.update_busy = false;
+                    self.update_state = UpdatePhase::UpToDate;
+                }
+                UpdateEvent::Available { release, route } => {
+                    self.update_busy = true;
+                    self.update_state = UpdatePhase::Downloading {
+                        release,
+                        route,
+                        downloaded: 0,
+                    };
+                }
+                UpdateEvent::Progress {
+                    release,
+                    route,
+                    downloaded,
+                } => {
+                    self.update_busy = true;
+                    self.update_state = UpdatePhase::Downloading {
+                        release,
+                        route,
+                        downloaded,
+                    };
+                }
+                UpdateEvent::Ready {
+                    release,
+                    path,
+                    route,
+                } => {
+                    self.update_busy = false;
+                    self.update_dismissed = false;
+                    let version = release.version.clone();
+                    self.update_state = UpdatePhase::Ready {
+                        release,
+                        path,
+                        route,
+                    };
+                    self.show_toast(format!("发现新版本 v{version}，已准备好更新"));
+                }
+                UpdateEvent::Failed(message) => {
+                    self.update_busy = false;
+                    self.update_state = UpdatePhase::Failed(message);
+                }
+            }
+            ctx.request_repaint();
+        }
     }
 
     fn poll_background(&mut self, ctx: &egui::Context) {
@@ -1428,6 +1527,15 @@ impl MenuApp {
                         a,
                         |ui| self.render_data_settings(ui, a),
                     );
+                    ui.add_space(10.0);
+
+                    section(
+                        ui,
+                        "软件更新",
+                        "自动检查 GitHub Release · 多线路镜像下载 · SHA-256 校验",
+                        a,
+                        |ui| self.render_update_settings(ui, a),
+                    );
                     ui.add_space(20.0);
                 });
             });
@@ -1843,6 +1951,210 @@ impl MenuApp {
             }
         });
     }
+
+    fn update_status(&self, a: Color32) -> (String, Color32) {
+        let current = update::current_version_text();
+        match &self.update_state {
+            UpdatePhase::Idle => (
+                format!("当前版本 v{current} · 可手动检查 GitHub 新版本"),
+                theme::TEXT_MUTED,
+            ),
+            UpdatePhase::Checking => ("正在检查新版本…".to_string(), a),
+            UpdatePhase::UpToDate => (format!("已是最新版本 v{current}"), a),
+            UpdatePhase::Downloading {
+                release,
+                route,
+                downloaded,
+            } => {
+                let percent = if release.asset_size > 0 {
+                    downloaded.saturating_mul(100) / release.asset_size
+                } else {
+                    0
+                };
+                (
+                    format!(
+                        "正在下载 v{} · {}% · 线路：{route}",
+                        release.version, percent
+                    ),
+                    a,
+                )
+            }
+            UpdatePhase::Ready { release, route, .. } => (
+                format!(
+                    "v{} 已下载并通过 SHA-256 校验 · 线路：{route}",
+                    release.version
+                ),
+                a,
+            ),
+            UpdatePhase::Failed(message) => (format!("更新检查失败：{message}"), theme::DANGER),
+        }
+    }
+
+    fn render_update_settings(&mut self, ui: &mut egui::Ui, a: Color32) {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        let (status, tone) = self.update_status(a);
+        let ready_path = match &self.update_state {
+            UpdatePhase::Ready { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        let busy = self.update_busy;
+        let mut install = false;
+        let mut recheck = false;
+
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, tone);
+            let button_w = if ready_path.is_some() {
+                118.0
+            } else if busy {
+                0.0
+            } else {
+                96.0
+            };
+            let max_w = (ui.available_width() - button_w - 20.0).max(100.0);
+            let font = FontId::proportional(12.2);
+            let shown = fit_text(ui, &status, font.clone(), max_w);
+            ui.label(RichText::new(shown).font(font).color(theme::TEXT_DIM));
+            if ready_path.is_some() {
+                if ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::action_button(ui, "重启并更新", 118.0, a, true)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    install = true;
+                }
+            } else if !busy
+                && ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::action_button(ui, "检查更新", 96.0, a, false)
+                    })
+                    .inner
+                    .clicked()
+            {
+                recheck = true;
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if theme::toggle_chip(
+                ui,
+                self.config.auto_check_updates,
+                "启动时自动检查并下载更新",
+                a,
+            )
+            .clicked()
+            {
+                self.config.auto_check_updates = !self.config.auto_check_updates;
+                save_config(&self.config);
+            }
+            ui.label(
+                RichText::new("GitHub 直连 → gh-proxy → ghproxy.net → ghfast")
+                    .font(FontId::proportional(10.5))
+                    .color(theme::TEXT_MUTED),
+            );
+        });
+
+        if install {
+            if let Some(path) = ready_path.as_deref() {
+                self.install_ready_update(ui.ctx(), path);
+            }
+        } else if recheck {
+            self.start_update_check();
+        }
+    }
+
+    fn render_update_banner(&mut self, ctx: &egui::Context) {
+        let UpdatePhase::Ready {
+            release,
+            path,
+            route,
+        } = self.update_state.clone()
+        else {
+            return;
+        };
+        if self.update_dismissed {
+            return;
+        }
+        let a = theme::accent(self.config.accent_index);
+        let mut install = false;
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("desk_menu_update_banner"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -44.0))
+            .show(ctx, |ui| {
+                egui::Frame::default()
+                    .fill(theme::CARD)
+                    .stroke(Stroke::new(1.0_f32, with_alpha(a, 145)))
+                    .corner_radius(14.0)
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(360.0);
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::hover());
+                            theme::round_rect(
+                                ui.painter(),
+                                icon_rect,
+                                10.0,
+                                with_alpha(a, 22),
+                                Stroke::NONE,
+                            );
+                            crate::icons::draw(
+                                ui.painter(),
+                                Icon::Download,
+                                icon_rect.shrink(10.0),
+                                a,
+                                1.8,
+                            );
+                            ui.add_space(2.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!("发现新版本 v{}", release.version))
+                                        .font(FontId::proportional(15.0))
+                                        .strong()
+                                        .color(theme::TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "已通过 {route} 下载并完成 SHA-256 校验"
+                                    ))
+                                    .font(FontId::proportional(10.8))
+                                    .color(theme::TEXT_MUTED),
+                                );
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if theme::action_button(ui, "立即更新", 96.0, a, true).clicked() {
+                                install = true;
+                            }
+                            if theme::action_button(ui, "稍后", 64.0, a, false).clicked() {
+                                dismiss = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "当前 v{}",
+                                            update::current_version_text()
+                                        ))
+                                        .font(FontId::proportional(10.2))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                },
+                            );
+                        });
+                    });
+            });
+        if install {
+            self.install_ready_update(ctx, &path);
+        } else if dismiss {
+            self.update_dismissed = true;
+        }
+    }
 }
 
 fn section(
@@ -2008,7 +2320,11 @@ impl eframe::App for MenuApp {
                 self.icon_load_until = None;
             }
         }
-        if self.scanning || self.icon_load_until.is_some() || self.toast.is_some() {
+        if self.scanning
+            || self.icon_load_until.is_some()
+            || self.toast.is_some()
+            || self.update_busy
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
         if self.pending_minimize {
@@ -2018,11 +2334,13 @@ impl eframe::App for MenuApp {
 
         theme::apply_theme(ctx, self.config.accent_index);
         self.poll_background(ctx);
+        self.poll_updates(ctx);
         self.handle_shortcuts(ctx);
         self.render_header(ctx);
         self.render_sidebar(ctx);
         self.render_main(ctx);
         self.render_footer(ctx);
+        self.render_update_banner(ctx);
     }
 }
 

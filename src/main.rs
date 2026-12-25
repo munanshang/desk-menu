@@ -6,10 +6,17 @@ mod scanner;
 mod win;
 mod yyb;
 mod theme;
+mod update;
 
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--apply-update") {
+        std::process::exit(update::run_update_helper(&args[1..]));
+    }
+    update::cleanup_stale_artifacts();
+
     let cfg = model::load_config();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DESK MENU · 我的桌面")

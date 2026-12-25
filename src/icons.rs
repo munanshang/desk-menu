@@ -24,6 +24,7 @@ pub enum Icon {
     Play,
     Plus,
     Folder,
+    Download,
 }
 
 impl Icon {
@@ -235,6 +236,11 @@ pub fn draw(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32, width: f3
                     (0.10, 0.82),
                 ],
             );
+        }
+        Icon::Download => {
+            line(p, &[(0.50, 0.12), (0.50, 0.66)]);
+            line(p, &[(0.29, 0.45), (0.50, 0.67), (0.71, 0.45)]);
+            line(p, &[(0.17, 0.84), (0.83, 0.84)]);
         }
         Icon::Plus => {
             line(p, &[(0.50, 0.18), (0.50, 0.82)]);

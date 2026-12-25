@@ -1,6 +1,6 @@
 [package]
 name = "desk-menu"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "家用桌面应用启动中心 (Rust + egui)"
 
@@ -13,6 +13,9 @@ chrono = "0.4"
 pinyin = "0.11"
 walkdir = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+sha2 = "0.11"
+semver = "1"
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

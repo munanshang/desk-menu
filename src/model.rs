@@ -142,6 +142,8 @@ pub struct Config {
     pub show_description: bool,
     #[serde(default)]
     pub minimize_on_launch: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 fn default_true() -> bool {
@@ -191,6 +193,7 @@ impl Default for Config {
             card_width: default_card_width(),
             show_description: default_true(),
             minimize_on_launch: false,
+            auto_check_updates: true,
         }
     }
 }

@@ -10,6 +10,8 @@
 - 腾讯应用宝电脑版 APK 应用适配，自动读取已安装应用、版本、图标及官方启动参数
 - 收藏、启动次数统计、右键菜单（启动 / 打开目录）
 - 五套暖色主题，自适应多列卡片网格
+- GitHub Release 自动更新：启动时自动检查并下载、SHA-256 校验、一键重启更新
+- 国内更新镜像回退：GitHub 直连、gh-proxy、ghproxy.net、ghfast
 
 ## 环境
 
@@ -23,11 +25,27 @@ cargo build --release
 .\target\release\desk-menu.exe
 ```
 
-也可以双击 `启动菜单.bat`。首次构建时脚本会自动执行 `cargo build --release`。
+程序不提供批处理启动文件，直接运行生成的 `desk-menu.exe` 即可。
 
 ## 数据位置
 
 配置文件和扫描缓存保存在 `%APPDATA%\DeskMenu`。
+已下载的更新缓存与更新助手保存在 `%LOCALAPPDATA%\DeskMenu\updates`。
+
+## 发布与自动更新
+
+推送 `v*` 标签会触发 [release workflow](.github/workflows/release.yml)，在 Windows 构建、测试并发布以下文件：
+
+- `desk-menu.exe`
+- `latest.json`
+- `SHA256SUMS.txt`
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+应用启动时会读取 GitHub Release 最新版本。发现新版本后会自动从直连或多个镜像线路下载，校验 SHA-256 后显示更新提示；点击“立即更新”会退出旧进程、替换程序并重新启动。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
 
 ## 说明
 
