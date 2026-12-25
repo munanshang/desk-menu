@@ -53,13 +53,28 @@ pub struct MenuApp {
     update_state: UpdatePhase,
     update_busy: bool,
     update_dismissed: bool,
+    show_update_dialog: bool,
+    show_changelog: bool,
+    changelog_loading: bool,
+    changelog_notes: Option<update::ReleaseNotes>,
+    changelog_error: Option<String>,
     show_add_dialog: bool,
     add_dialog_error: String,
 }
 
 impl MenuApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let config = crate::model::load_config();
+        let had_prior_state =
+            crate::model::config_path().exists() || crate::model::cache_path().exists();
+        let mut config = crate::model::load_config();
+        let current_version = env!("CARGO_PKG_VERSION");
+        let previous_version = config.last_run_version.clone();
+        let show_changelog = previous_version.as_deref() != Some(current_version)
+            && (previous_version.is_some() || had_prior_state);
+        config.last_run_version = Some(current_version.to_string());
+        if previous_version.as_deref() != Some(current_version) {
+            save_config(&config);
+        }
         let start_maximized = config.start_maximized;
         let cache = load_cache();
         let (scan_tx, scan_rx) = mpsc::channel();
@@ -97,6 +112,11 @@ impl MenuApp {
             update_state: UpdatePhase::Idle,
             update_busy: false,
             update_dismissed: false,
+            show_update_dialog: false,
+            show_changelog: false,
+            changelog_loading: false,
+            changelog_notes: None,
+            changelog_error: None,
             show_add_dialog: false,
             add_dialog_error: String::new(),
         };
@@ -105,6 +125,9 @@ impl MenuApp {
         app.start_scan();
         if auto_check_updates {
             app.start_update_check();
+        }
+        if show_changelog {
+            app.open_changelog();
         }
         app
     }
@@ -139,6 +162,7 @@ impl MenuApp {
             return;
         };
         self.update_busy = true;
+        self.show_update_dialog = true;
         self.update_state = UpdatePhase::Downloading {
             release: release.clone(),
             route,
@@ -204,6 +228,21 @@ impl MenuApp {
                 UpdateEvent::Failed(message) => {
                     self.update_busy = false;
                     self.update_state = UpdatePhase::Failed(message);
+                }
+                UpdateEvent::ReleaseNotes { tag, result } => {
+                    let expected_tag = format!("v{}", update::current_version_text());
+                    if tag.eq_ignore_ascii_case(&expected_tag) {
+                        self.changelog_loading = false;
+                        match result {
+                            Ok(notes) => {
+                                self.changelog_notes = Some(notes);
+                                self.changelog_error = None;
+                            }
+                            Err(message) => {
+                                self.changelog_error = Some(message);
+                            }
+                        }
+                    }
                 }
             }
             ctx.request_repaint();
@@ -372,6 +411,15 @@ impl MenuApp {
         self.new_category = Category::App;
     }
 
+    fn open_changelog(&mut self) {
+        self.show_changelog = true;
+        self.changelog_loading = true;
+        self.changelog_error = None;
+        self.changelog_notes = None;
+        let tag = format!("v{}", update::current_version_text());
+        update::spawn_release_notes(tag, self.update_tx.clone());
+    }
+
     fn show_toast(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         self.status = msg.clone();
@@ -379,7 +427,7 @@ impl MenuApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.show_add_dialog {
+        if self.show_add_dialog || self.show_changelog || self.show_update_dialog {
             return;
         }
         let (ctrl_k, esc, f5, f11, enter, left, right, up, down, tab) = ctx.input(|i| {
@@ -1567,7 +1615,7 @@ impl MenuApp {
                     section(
                         ui,
                         "软件更新",
-                        "自动检查 GitHub Release · 多线路镜像下载 · SHA-256 校验",
+                        "检查新版本 · 应用内下载进度 · GitHub Release 更新日志",
                         a,
                         |ui| self.render_update_settings(ui, a),
                     );
@@ -1991,11 +2039,6 @@ impl MenuApp {
         let a = theme::accent(self.config.accent_index);
         let version = format!("v{}", env!("CARGO_PKG_VERSION"));
         let version_font = FontId::proportional(10.0);
-        let version_w = ui
-            .painter()
-            .layout_no_wrap(version.clone(), version_font.clone(), theme::TEXT_MUTED)
-            .size()
-            .x;
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::hover());
         let p = ui.painter();
@@ -2007,13 +2050,16 @@ impl MenuApp {
             theme::TEXT_MUTED,
         );
 
-        let pill_x = row.min.x + version_w + 8.0;
         let center_y = row.center().y;
         let mut start_download = false;
+        let mut show_progress = false;
         let mut start_install: Option<std::path::PathBuf> = None;
         match self.update_state.clone() {
             UpdatePhase::Available { release, .. } => {
-                let rect = Rect::from_min_size(Pos2::new(pill_x, center_y - 11.0), Vec2::new(76.0, 22.0));
+                let rect = Rect::from_min_size(
+                    Pos2::new(row.max.x - 76.0, center_y - 11.0),
+                    Vec2::new(76.0, 22.0),
+                );
                 let resp = ui
                     .interact(
                         rect,
@@ -2063,7 +2109,18 @@ impl MenuApp {
                 downloaded,
                 ..
             } => {
-                let rect = Rect::from_min_size(Pos2::new(pill_x, center_y - 11.0), Vec2::new(110.0, 22.0));
+                let rect = Rect::from_min_size(
+                    Pos2::new(row.max.x - 110.0, center_y - 11.0),
+                    Vec2::new(110.0, 22.0),
+                );
+                let resp = ui
+                    .interact(
+                        rect,
+                        ui.make_persistent_id("sidebar_update_progress"),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("打开下载进度");
                 let ratio = if release.asset_size > 0 {
                     (downloaded as f32 / release.asset_size as f32).clamp(0.0, 1.0)
                 } else {
@@ -2093,9 +2150,15 @@ impl MenuApp {
                     FontId::proportional(10.5),
                     a,
                 );
+                if resp.clicked() {
+                    show_progress = true;
+                }
             }
             UpdatePhase::Ready { release, path, .. } => {
-                let rect = Rect::from_min_size(Pos2::new(pill_x, center_y - 11.0), Vec2::new(92.0, 22.0));
+                let rect = Rect::from_min_size(
+                    Pos2::new(row.max.x - 92.0, center_y - 11.0),
+                    Vec2::new(92.0, 22.0),
+                );
                 let resp = ui
                     .interact(
                         rect,
@@ -2138,9 +2201,455 @@ impl MenuApp {
 
         if start_download {
             self.start_update_download();
+        } else if show_progress {
+            self.show_update_dialog = true;
         } else if let Some(path) = start_install {
             let ctx = ui.ctx().clone();
             self.install_ready_update(&ctx, &path);
+        }
+    }
+
+    fn render_update_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_update_dialog {
+            return;
+        }
+        let state = self.update_state.clone();
+        if !matches!(
+            state,
+            UpdatePhase::Downloading { .. } | UpdatePhase::Ready { .. } | UpdatePhase::Failed(_)
+        ) {
+            self.show_update_dialog = false;
+            return;
+        }
+        let a = theme::accent(self.config.accent_index);
+        let mut close = false;
+        let mut install_path: Option<std::path::PathBuf> = None;
+        let response = egui::Modal::new(egui::Id::new("desk_menu_update_dialog"))
+            .backdrop_color(with_alpha(Color32::from_rgb(35, 28, 24), 105))
+            .frame(
+                egui::Frame::default()
+                    .fill(theme::CARD)
+                    .stroke(Stroke::new(1.0_f32, with_alpha(a, 115)))
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let header = |ui: &mut egui::Ui, title: &str, subtitle: &str| {
+                    let mut header_close = false;
+                    ui.horizontal(|ui| {
+                        let (tile, _) =
+                            ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::hover());
+                        theme::round_rect(
+                            ui.painter(),
+                            tile,
+                            12.0,
+                            with_alpha(a, 22),
+                            Stroke::NONE,
+                        );
+                        crate::icons::draw(
+                            ui.painter(),
+                            Icon::Download,
+                            Rect::from_center_size(
+                                Pos2::new(tile.center().x, tile.center().y - 0.5),
+                                Vec2::splat(20.0),
+                            ),
+                            a,
+                            1.8,
+                        );
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(title)
+                                    .font(FontId::proportional(16.5))
+                                    .strong()
+                                    .color(theme::TEXT),
+                            );
+                            ui.label(
+                                RichText::new(subtitle)
+                                    .font(FontId::proportional(11.3))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if theme::icon_button(ui, Icon::Close, "关闭", false, a, false)
+                                    .clicked()
+                                {
+                                    header_close = true;
+                                }
+                            },
+                        );
+                    });
+                    header_close
+                };
+
+                match &state {
+                    UpdatePhase::Downloading {
+                        release,
+                        route,
+                        downloaded,
+                    } => {
+                        if header(
+                            ui,
+                            &format!("正在下载 v{}", release.version),
+                            &format!(
+                                "Desk Menu 安装程序 · {:.1} MB",
+                                release.asset_size as f64 / 1_048_576.0
+                            ),
+                        ) {
+                            close = true;
+                        }
+                        ui.add_space(20.0);
+                        let ratio = if release.asset_size > 0 {
+                            (*downloaded as f32 / release.asset_size as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let (bar, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 12.0),
+                            egui::Sense::hover(),
+                        );
+                        theme::round_rect(
+                            ui.painter(),
+                            bar,
+                            6.0,
+                            with_alpha(a, 24),
+                            Stroke::NONE,
+                        );
+                        if ratio > 0.0 {
+                            let fill_w = (bar.width() * ratio).max(8.0).min(bar.width());
+                            theme::round_rect(
+                                ui.painter(),
+                                Rect::from_min_size(bar.min, Vec2::new(fill_w, bar.height())),
+                                6.0,
+                                a,
+                                Stroke::NONE,
+                            );
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{:.0}%", ratio * 100.0))
+                                    .font(FontId::proportional(24.0))
+                                    .strong()
+                                    .color(a),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:.1} / {:.1} MB",
+                                            *downloaded as f64 / 1_048_576.0,
+                                            release.asset_size as f64 / 1_048_576.0
+                                        ))
+                                        .font(FontId::proportional(11.0))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                },
+                            );
+                        });
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(format!("下载线路：{route}"))
+                                .font(FontId::proportional(11.2))
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("下载将在后台继续；完成并通过 SHA-256 校验后可重启更新。")
+                                .font(FontId::proportional(11.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if theme::action_button(ui, "隐藏", 72.0, a, false).clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    UpdatePhase::Ready {
+                        release,
+                        path,
+                        route,
+                    } => {
+                        if header(
+                            ui,
+                            &format!("v{} 下载完成", release.version),
+                            "安装程序已通过 SHA-256 完整性校验",
+                        ) {
+                            close = true;
+                        }
+                        ui.add_space(20.0);
+                        let (bar, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 12.0),
+                            egui::Sense::hover(),
+                        );
+                        theme::round_rect(ui.painter(), bar, 6.0, a, Stroke::NONE);
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("100%")
+                                    .font(FontId::proportional(24.0))
+                                    .strong()
+                                    .color(a),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("校验通过")
+                                            .font(FontId::proportional(11.0))
+                                            .strong()
+                                            .color(a),
+                                    );
+                                },
+                            );
+                        });
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(format!("下载线路：{route}"))
+                                .font(FontId::proportional(11.2))
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("点击“重启更新”后，应用会关闭并静默完成安装，随后自动重新打开。")
+                                .font(FontId::proportional(11.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                                    if theme::action_button(ui, "重启更新", 104.0, a, true)
+                                        .clicked()
+                                    {
+                                        install_path = Some(path.clone());
+                                    }
+                                    if theme::action_button(ui, "稍后", 64.0, a, false).clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    UpdatePhase::Failed(message) => {
+                        if header(ui, "更新未完成", "下载或启动安装程序时遇到问题") {
+                            close = true;
+                        }
+                        ui.add_space(18.0);
+                        ui.label(
+                            RichText::new(message)
+                                .font(FontId::proportional(12.0))
+                                .color(theme::DANGER),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if theme::action_button(ui, "关闭", 72.0, a, false).clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    _ => {}
+                }
+            });
+        if response.backdrop_response.clicked()
+            || ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            close = true;
+        }
+        if let Some(path) = install_path {
+            self.install_ready_update(ctx, &path);
+        } else if close {
+            self.show_update_dialog = false;
+            if matches!(self.update_state, UpdatePhase::Ready { .. }) {
+                self.update_dismissed = true;
+            }
+        }
+    }
+
+    fn render_changelog(&mut self, ctx: &egui::Context) {
+        if !self.show_changelog {
+            return;
+        }
+        let a = theme::accent(self.config.accent_index);
+        let notes = self.changelog_notes.clone();
+        let mut close = false;
+        let mut retry = false;
+        let response = egui::Modal::new(egui::Id::new("desk_menu_changelog"))
+            .backdrop_color(with_alpha(Color32::from_rgb(35, 28, 24), 105))
+            .frame(
+                egui::Frame::default()
+                    .fill(theme::CARD)
+                    .stroke(Stroke::new(1.0_f32, with_alpha(a, 115)))
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                ui.horizontal(|ui| {
+                    let (tile, _) =
+                        ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::hover());
+                    theme::round_rect(
+                        ui.painter(),
+                        tile,
+                        12.0,
+                        with_alpha(a, 22),
+                        Stroke::NONE,
+                    );
+                    crate::icons::draw(
+                        ui.painter(),
+                        Icon::StarFilled,
+                        Rect::from_center_size(
+                            Pos2::new(tile.center().x, tile.center().y - 0.5),
+                            Vec2::splat(20.0),
+                        ),
+                        a,
+                        1.2,
+                    );
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        let title = match notes.as_ref() {
+                            Some(notes) if !notes.name.trim().is_empty() => {
+                                notes.name.trim().to_string()
+                            }
+                            Some(notes) => format!("Desk Menu {} 更新日志", notes.tag),
+                            None => format!(
+                                "Desk Menu v{} 更新日志",
+                                update::current_version_text()
+                            ),
+                        };
+                        ui.label(
+                            RichText::new(title)
+                                .font(FontId::proportional(17.0))
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        ui.label(
+                            RichText::new("来自 GitHub Release 的版本发布说明")
+                                .font(FontId::proportional(11.3))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, Icon::Close, "关闭", false, a, false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+                let line = ui.cursor().min;
+                ui.painter().line_segment(
+                    [line, Pos2::new(line.x + ui.available_width(), line.y)],
+                    Stroke::new(1.0_f32, with_alpha(theme::BORDER, 210)),
+                );
+                ui.add_space(14.0);
+
+                if self.changelog_loading {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(36.0);
+                        ui.add(egui::Spinner::new().size(24.0).color(a));
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new("正在从 GitHub Release 读取更新日志…")
+                                .font(FontId::proportional(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(36.0);
+                    });
+                } else if let Some(message) = &self.changelog_error {
+                    ui.label(
+                        RichText::new("暂时无法读取更新日志")
+                            .font(FontId::proportional(14.0))
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(message)
+                                .font(FontId::proportional(11.5))
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(22.0);
+                } else if let Some(notes) = &notes {
+                    egui::ScrollArea::vertical()
+                        .id_salt("desk_menu_changelog_scroll")
+                        .max_height(350.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            render_release_notes_body(ui, &notes.body, a);
+                        });
+                }
+
+                ui.add_space(16.0);
+                let line = ui.cursor().min;
+                ui.painter().line_segment(
+                    [line, Pos2::new(line.x + ui.available_width(), line.y)],
+                    Stroke::new(1.0_f32, with_alpha(theme::BORDER, 210)),
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if let Some(notes) = &notes {
+                        ui.hyperlink_to(
+                            RichText::new("在 GitHub 查看此版本")
+                                .font(FontId::proportional(11.5))
+                                .color(a),
+                            &notes.html_url,
+                        );
+                    } else if self.changelog_error.is_some() {
+                        let tag = format!("v{}", update::current_version_text());
+                        ui.hyperlink_to(
+                            RichText::new("在 GitHub 查看此版本")
+                                .font(FontId::proportional(11.5))
+                                .color(a),
+                            update::release_page_url(&tag),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                        if self.changelog_error.is_some() {
+                            if theme::action_button(ui, "重试", 80.0, a, true).clicked() {
+                                retry = true;
+                            }
+                            if theme::action_button(ui, "关闭", 72.0, a, false).clicked() {
+                                close = true;
+                            }
+                        } else if theme::action_button(ui, "知道了", 92.0, a, true).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if response.backdrop_response.clicked()
+            || ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            close = true;
+        }
+        if retry {
+            self.open_changelog();
+        } else if close {
+            self.show_changelog = false;
         }
     }
 
@@ -2414,6 +2923,7 @@ impl MenuApp {
         let mut install = false;
         let mut download = false;
         let mut recheck = false;
+        let mut view_changelog = false;
 
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
@@ -2478,6 +2988,11 @@ impl MenuApp {
                     .font(FontId::proportional(10.5))
                     .color(theme::TEXT_MUTED),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::action_button(ui, "查看更新日志", 112.0, a, false).clicked() {
+                    view_changelog = true;
+                }
+            });
         });
 
         if install {
@@ -2488,6 +3003,9 @@ impl MenuApp {
             self.start_update_download();
         } else if recheck {
             self.start_update_check();
+        }
+        if view_changelog {
+            self.open_changelog();
         }
     }
 
@@ -2500,7 +3018,7 @@ impl MenuApp {
         else {
             return;
         };
-        if self.update_dismissed {
+        if self.update_dismissed || self.show_update_dialog {
             return;
         }
         let a = theme::accent(self.config.accent_index);
@@ -2537,14 +3055,14 @@ impl MenuApp {
                             ui.add_space(2.0);
                             ui.vertical(|ui| {
                                 ui.label(
-                                    RichText::new(format!("发现新版本 v{}", release.version))
+                                    RichText::new(format!("v{} 已准备好更新", release.version))
                                         .font(FontId::proportional(15.0))
                                         .strong()
                                         .color(theme::TEXT),
                                 );
                                 ui.label(
                                     RichText::new(format!(
-                                        "已通过 {route} 下载并完成 SHA-256 校验"
+                                        "下载完成并通过 SHA-256 校验 · {route}"
                                     ))
                                     .font(FontId::proportional(10.8))
                                     .color(theme::TEXT_MUTED),
@@ -2553,7 +3071,7 @@ impl MenuApp {
                         });
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if theme::action_button(ui, "立即更新", 96.0, a, true).clicked() {
+                            if theme::action_button(ui, "重启更新", 96.0, a, true).clicked() {
                                 install = true;
                             }
                             if theme::action_button(ui, "稍后", 64.0, a, false).clicked() {
@@ -2580,6 +3098,120 @@ impl MenuApp {
         } else if dismiss {
             self.update_dismissed = true;
         }
+    }
+}
+
+fn clean_markdown_inline(text: &str) -> String {
+    let mut output = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '[' {
+            let mut label = String::new();
+            let mut closed = false;
+            for next in chars.by_ref() {
+                if next == ']' {
+                    closed = true;
+                    break;
+                }
+                label.push(next);
+            }
+            if closed && chars.peek() == Some(&'(') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == ')' {
+                        break;
+                    }
+                }
+                output.push_str(&label);
+            } else {
+                output.push('[');
+                output.push_str(&label);
+                if closed {
+                    output.push(']');
+                }
+            }
+        } else if ch != '*' && ch != '`' && ch != '_' {
+            output.push(ch);
+        }
+    }
+    output
+}
+
+fn is_version_heading(text: &str) -> bool {
+    let text = text.trim();
+    let text = text.strip_prefix("Desk Menu").unwrap_or(text).trim_start();
+    text.trim_start_matches(['v', 'V'])
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_digit())
+}
+
+fn render_release_notes_body(ui: &mut egui::Ui, body: &str, a: Color32) {
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            ui.add_space(6.0);
+            continue;
+        }
+        if line == "---" || line == "***" {
+            ui.add_space(5.0);
+            let line_pos = ui.cursor().min;
+            ui.painter().line_segment(
+                [line_pos, Pos2::new(line_pos.x + ui.available_width(), line_pos.y)],
+                Stroke::new(1.0_f32, with_alpha(theme::BORDER, 190)),
+            );
+            ui.add_space(5.0);
+            continue;
+        }
+        if let Some(text) = line.strip_prefix("### ") {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(clean_markdown_inline(text.trim()))
+                    .font(FontId::proportional(14.0))
+                    .strong()
+                    .color(theme::TEXT),
+            );
+            ui.add_space(3.0);
+            continue;
+        }
+        if let Some(text) = line.strip_prefix("## ").or_else(|| line.strip_prefix("# ")) {
+            if is_version_heading(text) {
+                continue;
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(clean_markdown_inline(text.trim()))
+                    .font(FontId::proportional(15.0))
+                    .strong()
+                    .color(a),
+            );
+            ui.add_space(2.0);
+            continue;
+        }
+        if let Some(text) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                ui.label(RichText::new("•").font(FontId::proportional(13.0)).color(a));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(clean_markdown_inline(text))
+                            .font(FontId::proportional(12.8))
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(2.0);
+            continue;
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(clean_markdown_inline(line))
+                    .font(FontId::proportional(12.8))
+                    .color(theme::TEXT_DIM),
+            )
+            .wrap(),
+        );
     }
 }
 
@@ -2782,6 +3414,7 @@ impl eframe::App for MenuApp {
             || self.icon_load_until.is_some()
             || self.toast.is_some()
             || self.update_busy
+            || self.changelog_loading
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
@@ -2799,7 +3432,9 @@ impl eframe::App for MenuApp {
         self.render_main(ctx);
         self.render_footer(ctx);
         self.render_update_banner(ctx);
+        self.render_update_dialog(ctx);
         self.render_add_dialog(ctx);
+        self.render_changelog(ctx);
     }
 }
 

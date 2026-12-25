@@ -144,6 +144,9 @@ pub struct Config {
     pub minimize_on_launch: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    /// 上一次运行的版本；用于升级后首次启动展示更新日志。
+    #[serde(default)]
+    pub last_run_version: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -194,6 +197,7 @@ impl Default for Config {
             show_description: default_true(),
             minimize_on_launch: false,
             auto_check_updates: true,
+            last_run_version: None,
         }
     }
 }

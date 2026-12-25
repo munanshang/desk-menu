@@ -12,7 +12,8 @@
 - 收藏、启动次数统计、右键菜单（启动 / 打开目录）
 - 顶部“添加应用”打开弹窗表单，可直接填写、浏览程序并选择分类
 - 五套暖色主题，自适应多列卡片网格
-- GitHub Release 自动更新：启动时自动检查新版本，点击版本号旁“新版本”按钮在应用内下载并显示进度，校验后重启更新
+- GitHub Release 更新：启动时只检查新版本，点击版本号右侧“新版本”按钮后弹出下载进度窗口，校验完成可重启更新
+- 更新后首次启动展示来自 GitHub Release 的更新日志，也可在设置中再次查看
 - 国内更新镜像回退：gh-proxy、ghproxy.net、GitHub 直连、ghfast
 
 ## 环境
@@ -34,22 +35,25 @@ cargo build --release
 配置文件和扫描缓存保存在 `%APPDATA%\DeskMenu`。
 已下载的安装程序更新缓存保存在 `%LOCALAPPDATA%\DeskMenu\updates`。
 
-## 发布与自动更新
+## 发布与更新日志
 
 推送 `v*` 标签会触发 [release workflow](.github/workflows/release.yml)，在 Windows 上测试、构建并发布以下文件：
 
 - `DeskMenu-Setup-<版本>.exe`：由 [Inno Setup 脚本](installer/desk-menu.iss) 生成的 Windows 安装程序
+- GitHub Release 的“更新日志”：从 [CHANGELOG.md](CHANGELOG.md) 中自动提取当前版本段落
 - `latest.json`
 - `SHA256SUMS.txt`
 
 ```powershell
-git tag v0.2.6
-git push origin v0.2.6
+git tag v0.2.7
+git push origin v0.2.7
 ```
 
-应用启动时会读取 GitHub Release 最新版本。发现新版本后，左下角版本号旁会出现“新版本”下载按钮；点击后在应用内通过多条线路下载安装程序并显示实时进度，校验 SHA-256 后提示重启更新。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
+应用启动时会读取 GitHub Release 最新版本，但不会自动下载。发现新版本后，左下角版本号右侧会出现“新版本”按钮；点击后弹出应用内下载进度窗口，通过多条线路下载安装程序并实时显示百分比、大小和线路。校验 SHA-256 完成后，点击“重启更新”静默升级并重新启动。也可以在“设置 → 软件更新”中手动检查、查看更新日志或关闭自动检查。
 
-> v0.2.2 及更早版本使用旧的裸程序更新格式，需要手动安装一次 v0.2.3 或更新版本；之后即可使用安装程序自动更新。
+更新生效后首次启动会自动展示当前版本在 GitHub Release 发布的更新日志；日志正文来自 Release，工作流发布的正文由更新的 `CHANGELOG.md` 中对应版本段落生成。
+
+> v0.2.2 及更早版本使用旧的裸程序更新格式，需要手动安装一次 v0.2.3 或更新版本；之后即可使用安装程序更新。
 
 ## 说明
 

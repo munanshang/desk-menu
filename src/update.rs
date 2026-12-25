@@ -37,6 +37,14 @@ pub struct ReleaseInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct ReleaseNotes {
+    pub tag: String,
+    pub name: String,
+    pub body: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum UpdateEvent {
     Checking,
     UpToDate,
@@ -55,6 +63,10 @@ pub enum UpdateEvent {
         route: String,
     },
     Failed(String),
+    ReleaseNotes {
+        tag: String,
+        result: Result<ReleaseNotes, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +107,12 @@ struct ApiRelease {
     prerelease: bool,
     #[serde(default)]
     assets: Vec<ApiAsset>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +141,10 @@ fn current_version() -> Result<Version, String> {
 
 fn api_url(prefix: &str) -> String {
     format!("{prefix}{API_LATEST}")
+}
+
+pub fn release_page_url(tag: &str) -> String {
+    format!("https://github.com/{REPO}/releases/tag/{tag}")
 }
 
 fn asset_download_url(release: &ReleaseInfo, prefix: &str) -> String {
@@ -183,6 +205,68 @@ fn parse_release(json: &str, current: &Version) -> Result<Option<ReleaseInfo>, S
         asset_size: asset.size,
         sha256: digest,
     }))
+}
+
+fn release_notes_url(prefix: &str, tag: &str) -> String {
+    format!("{prefix}https://api.github.com/repos/{REPO}/releases/tags/{tag}")
+}
+
+fn parse_release_notes(json: &str, expected_tag: &str) -> Result<ReleaseNotes, String> {
+    let release: ApiRelease =
+        serde_json::from_str(json).map_err(|err| format!("更新日志格式异常：{err}"))?;
+    if release.draft || release.prerelease {
+        return Err("该版本尚未正式发布".to_string());
+    }
+    let tag = release.tag_name.trim();
+    if !tag.eq_ignore_ascii_case(expected_tag) {
+        return Err(format!("发布标签不匹配：期望 {expected_tag}，实际 {tag}"));
+    }
+    let body = release.body.unwrap_or_default().trim().to_string();
+    if body.is_empty() {
+        return Err("该版本的 GitHub Release 还没有更新日志".to_string());
+    }
+    let html_url = release
+        .html_url
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Ok(ReleaseNotes {
+        tag: tag.to_string(),
+        name: release
+            .name
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        body,
+        html_url: if html_url.is_empty() {
+            format!("https://github.com/{REPO}/releases/tag/{tag}")
+        } else {
+            html_url
+        },
+    })
+}
+
+/// 读取当前版本在 GitHub Release 中发布的更新日志，使用与更新检查相同的镜像路线。
+fn load_release_notes(tag: &str) -> Result<ReleaseNotes, String> {
+    let agent = network_agent();
+    let mut errors = Vec::new();
+    for (name, prefix) in METADATA_ROUTES {
+        let url = release_notes_url(prefix, tag);
+        match fetch_text(&agent, &url).and_then(|json| parse_release_notes(&json, tag)) {
+            Ok(notes) => return Ok(notes),
+            Err(err) => errors.push(format!("{name}: {err}")),
+        }
+    }
+    Err(format!("所有更新日志线路均不可用（{}）", errors.join("；")))
+}
+
+pub fn spawn_release_notes(tag: String, tx: Sender<UpdateEvent>) {
+    let _ = std::thread::Builder::new()
+        .name("desk-menu-release-notes".to_string())
+        .spawn(move || {
+            let result = load_release_notes(&tag);
+            let _ = tx.send(UpdateEvent::ReleaseNotes { tag, result });
+        });
 }
 
 /// 依次查询官方 API 与镜像 API，返回第一个可用的新版本。
@@ -565,6 +649,35 @@ mod tests {
         );
         assert!(urls.iter().all(|url| url.starts_with("https://")));
         assert!(urls.len() >= 4);
+    }
+
+    #[test]
+    fn parses_release_notes_from_github_release() {
+        let json = r####"{
+            "tag_name":"v0.2.7",
+            "name":"Desk Menu v0.2.7 · 更新日志",
+            "body":"## v0.2.7\n\n### 更新体验\n- 新增进度窗口\n- 展示更新日志",
+            "html_url":"https://github.com/munanshang/desk-menu/releases/tag/v0.2.7",
+            "draft":false,
+            "prerelease":false
+        }"####;
+        let notes = parse_release_notes(json, "v0.2.7").unwrap();
+        assert_eq!(notes.tag, "v0.2.7");
+        assert!(notes.name.contains("更新日志"));
+        assert!(notes.body.contains("新增进度窗口"));
+        assert!(notes.html_url.ends_with("/releases/tag/v0.2.7"));
+        assert_eq!(
+            release_notes_url("https://gh-proxy.com/", "v0.2.7"),
+            "https://gh-proxy.com/https://api.github.com/repos/munanshang/desk-menu/releases/tags/v0.2.7"
+        );
+    }
+
+    #[test]
+    fn rejects_empty_notes_or_wrong_tag() {
+        let empty = r#"{"tag_name":"v0.2.7","name":"Desk Menu","body":"  ","draft":false,"prerelease":false}"#;
+        assert!(parse_release_notes(empty, "v0.2.7").is_err());
+        let wrong = r#"{"tag_name":"v0.2.6","body":"notes","draft":false,"prerelease":false}"#;
+        assert!(parse_release_notes(wrong, "v0.2.7").is_err());
     }
 
 }
