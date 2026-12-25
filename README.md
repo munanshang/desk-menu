@@ -68,7 +68,7 @@ npm run docs:dev     # 本地预览
 npm run docs:build   # 构建到 docs/.vitepress/dist
 ```
 
-仓库附带手动触发的 [Pages 部署工作流](.github/workflows/pages.yml)。在 GitHub 仓库的 **Settings → Pages** 中将 Source 设为 **GitHub Actions** 后，在 Actions 中运行 **Deploy website** 即可发布。仓库默认按项目站点路径 `/desk-menu/` 构建，预期访问地址为 `https://munanshang.github.io/desk-menu/`。
+仓库附带 [Pages 部署工作流](.github/workflows/pages.yml)。在 GitHub 仓库的 **Settings → Pages** 中将 Source 设为 **GitHub Actions** 后，推送 `docs/` 改动会自动构建并发布，也可以在 Actions 中手动运行 **Deploy website**。仓库默认按项目站点路径 `/desk-menu/` 构建，预期访问地址为 `https://munanshang.github.io/desk-menu/`。
 
 如果使用自定义域名并部署在根路径，构建前设置 `DOCS_BASE=/` 即可（例如 `$env:DOCS_BASE='/'` 后执行 `npm run docs:build`）。日常代码推送不会触发版本发布，官网部署与版本发布相互独立。
 
