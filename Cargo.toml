@@ -1,6 +1,6 @@
 [package]
 name = "desk-menu"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "家用桌面应用启动中心 (Rust + egui)"
 
