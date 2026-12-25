@@ -38,6 +38,28 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"'
+          $version = $match.Matches[0].Groups[1].Value
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host 'Inno Setup not preinstalled; installing via Chocolatey...'
+            choco install innosetup --no-progress -y
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) was not found' }
+          & $iscc "/DAppVersion=$version" "installer\desk-menu.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          $setup = "dist\DeskMenu-Setup-$version.exe"
+          if (-not (Test-Path $setup)) { throw "Installer output missing: $setup" }
+          Get-Item $setup | Select-Object Name,Length
+
       - name: Prepare release files
         shell: pwsh
         run: |
@@ -46,13 +68,26 @@ jobs:
           $tag = "${{ github.ref_name }}"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/desk-menu.exe dist/desk-menu.exe
+          $setupName = "DeskMenu-Setup-$version.exe"
+          $setupPath = "dist\$setupName"
+          if (-not (Test-Path $setupPath)) { throw "Installer not found: $setupPath" }
           $hash = (Get-FileHash dist/desk-menu.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $size = (Get-Item dist/desk-menu.exe).Length
-          "$hash  desk-menu.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          $setupHash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupSize = (Get-Item $setupPath).Length
+          @(
+            "$setupHash  $setupName",
+            "$hash  desk-menu.exe"
+          ) | Set-Content dist/SHA256SUMS.txt -Encoding ascii
           $manifestObject = [ordered]@{
             version = $version
             tag = $tag
             published_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            installer = [ordered]@{
+              name = $setupName
+              sha256 = $setupHash
+              size = $setupSize
+            }
             asset = [ordered]@{
               name = 'desk-menu.exe'
               sha256 = $hash
@@ -67,8 +102,21 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: Desk Menu ${{ github.ref_name }}
-          generate_release_notes: true
+          body: |
+            ## Desk Menu ${{ github.ref_name }}
+
+            ### 下载安装
+            请下载 **DeskMenu-Setup-*.exe** 安装程序并运行，按向导完成安装。
+            - 默认安装到当前用户目录，无需管理员权限
+            - 自动创建开始菜单快捷方式，可选桌面快捷方式
+            - 自带卸载程序，可在 Windows“已安装的应用”中卸载
+
+            ### 自动更新
+            `desk-menu.exe` 是应用内自动更新使用的程序载荷，普通用户无需手动运行它。已安装的 Desk Menu 会在启动时自动检查并下载新版本。
+
+            `latest.json` 与 `SHA256SUMS.txt` 用于校验发布文件完整性。
           files: |
+            dist/DeskMenu-Setup-*.exe
             dist/desk-menu.exe
             dist/SHA256SUMS.txt
             dist/latest.json

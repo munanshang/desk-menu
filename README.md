@@ -25,7 +25,7 @@ cargo build --release
 .\target\release\desk-menu.exe
 ```
 
-程序不提供批处理启动文件，直接运行生成的 `desk-menu.exe` 即可。
+程序不提供批处理启动文件。推荐从 [GitHub Releases](https://github.com/munanshang/desk-menu/releases) 下载并运行 `DeskMenu-Setup-<版本>.exe` 安装程序；默认安装到当前用户目录，无需管理员权限，并自动创建开始菜单快捷方式和卸载程序。安装完成后可直接运行生成的 `desk-menu.exe`。
 
 ## 数据位置
 
@@ -34,18 +34,19 @@ cargo build --release
 
 ## 发布与自动更新
 
-推送 `v*` 标签会触发 [release workflow](.github/workflows/release.yml)，在 Windows 构建、测试并发布以下文件：
+推送 `v*` 标签会触发 [release workflow](.github/workflows/release.yml)，在 Windows 上测试、构建并发布以下文件：
 
-- `desk-menu.exe`
+- `DeskMenu-Setup-<版本>.exe`：由 [Inno Setup 脚本](installer/desk-menu.iss) 生成的 Windows 安装程序
+- `desk-menu.exe`：应用内自动更新使用的程序载荷（普通用户无需手动下载）
 - `latest.json`
 - `SHA256SUMS.txt`
 
 ```powershell
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
-应用启动时会读取 GitHub Release 最新版本。发现新版本后会自动从直连或多个镜像线路下载，校验 SHA-256 后显示更新提示；点击“立即更新”会退出旧进程、替换程序并重新启动。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
+应用启动时会读取 GitHub Release 最新版本。发现新版本后会自动通过多条线路下载程序载荷，校验 SHA-256 后显示更新提示；点击“立即更新”会退出旧进程、替换程序并重新启动。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
 
 ## 说明
 
