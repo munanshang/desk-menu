@@ -3,6 +3,8 @@
 mod app;
 #[cfg(windows)]
 mod autostart;
+#[cfg(windows)]
+mod hotkey;
 mod icons;
 mod model;
 mod scanner;

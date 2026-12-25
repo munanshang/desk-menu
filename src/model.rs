@@ -138,6 +138,9 @@ pub struct Config {
     pub accent_index: usize,
     #[serde(default = "default_card_width")]
     pub card_width: f32,
+    /// 默认宽度迁移标记；升级后仅将仍为旧默认值的配置迁到 150 px。
+    #[serde(default)]
+    pub card_width_revision: u8,
     #[serde(default = "default_true")]
     pub show_description: bool,
     #[serde(default)]
@@ -146,6 +149,10 @@ pub struct Config {
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
     pub auto_start: bool,
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+    #[serde(default = "default_true")]
+    pub hotkey_enabled: bool,
     /// 上一次运行的版本；用于升级后首次启动展示更新日志。
     #[serde(default)]
     pub last_run_version: Option<String>,
@@ -155,7 +162,10 @@ fn default_true() -> bool {
     true
 }
 fn default_card_width() -> f32 {
-    168.0
+    150.0
+}
+fn default_hotkey() -> String {
+    "Ctrl+Alt+Space".to_string()
 }
 fn default_scan_dirs() -> Vec<String> {
     Vec::new()
@@ -196,10 +206,13 @@ impl Default for Config {
             start_maximized: false,
             accent_index: 0,
             card_width: default_card_width(),
+            card_width_revision: 0,
             show_description: default_true(),
             minimize_on_launch: false,
             auto_check_updates: true,
             auto_start: true,
+            hotkey: default_hotkey(),
+            hotkey_enabled: true,
             last_run_version: None,
         }
     }
@@ -430,5 +443,8 @@ mod tests {
         let config: Config = serde_json::from_str("{}").unwrap();
         assert!(config.auto_start);
         assert!(config.auto_check_updates);
+        assert_eq!(config.card_width, 150.0);
+        assert_eq!(config.hotkey, "Ctrl+Alt+Space");
+        assert!(config.hotkey_enabled);
     }
 }

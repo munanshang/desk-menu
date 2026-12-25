@@ -62,6 +62,11 @@ pub struct MenuApp {
     add_dialog_error: String,
     #[cfg(windows)]
     tray: Option<crate::tray::TrayState>,
+    #[cfg(windows)]
+    hotkey_manager: Option<crate::hotkey::HotkeyManager>,
+    hotkey_recording: bool,
+    hotkey_error: Option<String>,
+    scroll_to_selected: bool,
     allow_exit: bool,
 }
 
@@ -72,10 +77,17 @@ impl MenuApp {
         let mut config = crate::model::load_config();
         let current_version = env!("CARGO_PKG_VERSION");
         let previous_version = config.last_run_version.clone();
+        let card_width_migration = config.card_width_revision < 1;
+        if card_width_migration {
+            if (config.card_width - 168.0).abs() < 0.01 {
+                config.card_width = 150.0;
+            }
+            config.card_width_revision = 1;
+        }
         let show_changelog = previous_version.as_deref() != Some(current_version)
             && (previous_version.is_some() || had_prior_state);
         config.last_run_version = Some(current_version.to_string());
-        if previous_version.as_deref() != Some(current_version) {
+        if previous_version.as_deref() != Some(current_version) || card_width_migration {
             save_config(&config);
         }
         let start_maximized = config.start_maximized;
@@ -124,6 +136,11 @@ impl MenuApp {
             add_dialog_error: String::new(),
             #[cfg(windows)]
             tray: None,
+            #[cfg(windows)]
+            hotkey_manager: None,
+            hotkey_recording: false,
+            hotkey_error: None,
+            scroll_to_selected: false,
             allow_exit: false,
         };
         app.exclude_text = app.config.exclude_keywords.join(", ");
@@ -145,6 +162,7 @@ impl MenuApp {
                 cc.egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Visible(false));
             }
+            app.apply_hotkey(&cc.egui_ctx);
         }
         app.start_scan();
         if auto_check_updates {
@@ -166,6 +184,104 @@ impl MenuApp {
         std::thread::spawn(move || {
             crate::scanner::run_scan(cfg, cached, tx, itx);
         });
+    }
+
+    #[cfg(windows)]
+    fn apply_hotkey(&mut self, ctx: &egui::Context) {
+        self.hotkey_manager = None;
+        self.hotkey_error = None;
+        if !self.config.hotkey_enabled {
+            return;
+        }
+        let Some(window) = self.tray.as_ref().map(|tray| tray.window_slot()) else {
+            self.hotkey_error = Some("系统托盘不可用，无法注册全局快捷键".to_string());
+            return;
+        };
+        match crate::hotkey::parse(&self.config.hotkey) {
+            Ok(spec) => {
+                if self.config.hotkey != spec.canonical {
+                    self.config.hotkey = spec.canonical.clone();
+                    save_config(&self.config);
+                }
+                if let Err(message) =
+                    crate::hotkey::HotkeyManager::start(spec, window, ctx.clone())
+                        .map(|manager| self.hotkey_manager = Some(manager))
+                {
+                    self.hotkey_error = Some(message);
+                }
+            }
+            Err(message) => self.hotkey_error = Some(message),
+        }
+    }
+
+    fn begin_hotkey_recording(&mut self) {
+        // 录制期间暂停旧的全局快捷键，避免按下现有组合时窗口被隐藏。
+        #[cfg(windows)]
+        {
+            self.hotkey_manager = None;
+        }
+        self.hotkey_recording = true;
+        self.hotkey_error = None;
+        self.show_toast("请按下新的全局快捷键，按 Esc 取消");
+    }
+
+    fn cancel_hotkey_recording(&mut self, ctx: &egui::Context) {
+        if !self.hotkey_recording {
+            return;
+        }
+        self.hotkey_recording = false;
+        #[cfg(windows)]
+        self.apply_hotkey(ctx);
+        self.show_toast("已取消快捷键录制");
+    }
+
+    fn handle_hotkey_recording(&mut self, ctx: &egui::Context) {
+        if !self.hotkey_recording {
+            return;
+        }
+        let mut cancel = false;
+        let mut pressed = None;
+        let modifiers = ctx.input(|input| {
+            if input.key_pressed(egui::Key::Escape) {
+                cancel = true;
+            } else {
+                for &key in egui::Key::ALL {
+                    if crate::hotkey::key_token(key).is_some() && input.key_pressed(key) {
+                        pressed = Some(key);
+                        break;
+                    }
+                }
+            }
+            input.modifiers
+        });
+        if cancel {
+            self.cancel_hotkey_recording(ctx);
+            return;
+        }
+        let Some(key) = pressed else {
+            return;
+        };
+        let Some(candidate) = crate::hotkey::format_from_egui(&modifiers, key) else {
+            self.show_toast("全局快捷键至少需要 Ctrl、Alt 或 Shift 中的一个");
+            return;
+        };
+        let previous = self.config.hotkey.clone();
+        self.config.hotkey = candidate;
+        save_config(&self.config);
+        #[cfg(windows)]
+        {
+            self.apply_hotkey(ctx);
+            if let Some(message) = self.hotkey_error.clone() {
+                self.config.hotkey = previous;
+                save_config(&self.config);
+                self.apply_hotkey(ctx);
+                self.hotkey_recording = false;
+                self.show_toast(format!("{message}；已保留原快捷键"));
+            } else {
+                self.hotkey_recording = false;
+                self.show_toast(format!("全局快捷键已更新为 {}", self.config.hotkey));
+            }
+        }
     }
 
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
@@ -473,7 +589,11 @@ impl MenuApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.show_add_dialog || self.show_changelog || self.show_update_dialog {
+        if self.show_add_dialog
+            || self.show_changelog
+            || self.show_update_dialog
+            || self.hotkey_recording
+        {
             return;
         }
         let (ctrl_k, esc, f5, f11, enter, left, right, up, down, tab) = ctx.input(|i| {
@@ -518,6 +638,7 @@ impl MenuApp {
             return;
         }
         let cols = self.column_count(ctx);
+        let previous_selection = self.selected;
         if enter {
             if self.selected < list.len() {
                 self.launch(list[self.selected].0);
@@ -532,6 +653,9 @@ impl MenuApp {
             self.selected = (self.selected + 1).min(list.len() - 1);
         } else if left {
             self.selected = self.selected.saturating_sub(1);
+        }
+        if self.selected != previous_selection {
+            self.scroll_to_selected = true;
         }
     }
 
@@ -1112,12 +1236,13 @@ impl MenuApp {
                     Pos2::new(full_rect.min.x + CONTENT_PAD_X, full_rect.min.y),
                     Pos2::new(full_rect.max.x - CONTENT_PAD_X, full_rect.max.y),
                 );
+                let mut scroll_top: Option<f32> = None;
+                let list = self.filtered();
                 ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
                     if self.tab == Tab::Settings {
                         self.render_settings(ui);
                         return;
                     }
-                let list = self.filtered();
                 let a = theme::accent(self.config.accent_index);
                 let a2 = theme::accent_secondary(self.config.accent_index);
                 let hint_text = "点击卡片即可启动";
@@ -1221,36 +1346,55 @@ impl MenuApp {
                 if self.selected >= list.len() {
                     self.selected = 0;
                 }
+                scroll_top = Some(ui.cursor().top());
                 if list.is_empty() {
                     self.render_empty(ui);
+                }
+                });
+
+                let Some(scroll_top) = scroll_top else {
+                    return;
+                };
+                if list.is_empty() {
                     return;
                 }
-
+                let a = theme::accent(self.config.accent_index);
                 let base_card_w = self.config.card_width.clamp(130.0, 240.0);
                 let cols = self.column_count(ctx);
-
-                egui::ScrollArea::vertical()
-                    .id_salt("main_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let (card_w, inset) =
-                            grid_metrics(ui.available_width(), cols, base_card_w);
-                        for (row_i, row) in list.chunks(cols).enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = CARD_GAP_MIN;
-                                if inset > 0.5 {
-                                    ui.add_space(inset);
+                let scroll_rect = Rect::from_min_max(
+                    Pos2::new(full_rect.min.x, scroll_top),
+                    full_rect.max,
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("main_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let inner_w = (ui.available_width() - CONTENT_PAD_X * 2.0).max(1.0);
+                            let (card_w, inset) = grid_metrics(inner_w, cols, base_card_w);
+                            for (row_i, row) in list.chunks(cols).enumerate() {
+                                let contains_selection = self.selected >= row_i * cols
+                                    && self.selected < (row_i + 1) * cols;
+                                let row_response = ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = CARD_GAP_MIN;
+                                    ui.add_space(CONTENT_PAD_X);
+                                    if inset > 0.5 {
+                                        ui.add_space(inset);
+                                    }
+                                    for (col_i, (idx, _score)) in row.iter().enumerate() {
+                                        let pos = row_i * cols + col_i;
+                                        let selected = pos == self.selected;
+                                        self.render_card(ui, *idx, selected, card_w, CARD_H, a);
+                                    }
+                                });
+                                if contains_selection && self.scroll_to_selected {
+                                    ui.scroll_to_rect(row_response.response.rect, Some(egui::Align::Center));
+                                    self.scroll_to_selected = false;
                                 }
-                                for (col_i, (idx, _score)) in row.iter().enumerate() {
-                                    let pos = row_i * cols + col_i;
-                                    let selected = pos == self.selected;
-                                    self.render_card(ui, *idx, selected, card_w, CARD_H, a);
-                                }
-                            });
-                            ui.add_space(CARD_GAP_MIN);
-                        }
-                        ui.add_space(20.0);
-                    });
+                                ui.add_space(CARD_GAP_MIN);
+                            }
+                            ui.add_space(20.0);
+                        });
                 });
             });
     }
@@ -1420,8 +1564,8 @@ impl MenuApp {
         let name_font = FontId::proportional(14.0);
         let name = fit_text(ui, &entry.name, name_font.clone(), w - 24.0);
         p.text(
-            Pos2::new(rect.min.x + 12.0, rect.min.y + 101.0),
-            egui::Align2::LEFT_TOP,
+            Pos2::new(rect.center().x, rect.min.y + 101.0),
+            egui::Align2::CENTER_TOP,
             name,
             name_font,
             theme::TEXT,
@@ -1624,6 +1768,15 @@ impl MenuApp {
 
                     section(
                         ui,
+                        "快捷键",
+                        "全局唤出与隐藏 · 按一次打开，再按一次隐藏",
+                        a,
+                        |ui| self.render_hotkey_settings(ui, a),
+                    );
+                    ui.add_space(10.0);
+
+                    section(
+                        ui,
                         "外观风格",
                         "主题色、卡片密度与显示选项",
                         a,
@@ -1712,6 +1865,148 @@ impl MenuApp {
                 .font(FontId::proportional(11.5))
                 .color(theme::TEXT_MUTED),
         );
+    }
+
+    fn render_hotkey_settings(&mut self, ui: &mut egui::Ui, a: Color32) {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        let enabled = self.config.hotkey_enabled;
+        let recording = self.hotkey_recording;
+        let mut toggle = false;
+        let mut begin = false;
+        let mut cancel = false;
+        let mut reset = false;
+
+        ui.horizontal(|ui| {
+            if theme::toggle_chip(ui, enabled, "启用全局快捷键", a).clicked() {
+                toggle = true;
+            }
+            ui.label(
+                RichText::new("在其他窗口或托盘后台时也可以唤出 Desk Menu")
+                    .font(FontId::proportional(11.5))
+                    .color(theme::TEXT_MUTED),
+            );
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            field_label(ui, "显示 / 隐藏", 84.0);
+            let label = if recording {
+                "请按下 Ctrl / Alt / Shift + 按键…"
+            } else {
+                self.config.hotkey.as_str()
+            };
+            let width = if recording { 278.0 } else { 188.0 };
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(width, 34.0), egui::Sense::click());
+            let hovered = !recording && resp.hovered();
+            theme::round_rect(
+                ui.painter(),
+                rect,
+                8.0,
+                theme::INPUT,
+                Stroke::new(
+                    if recording { 1.5_f32 } else { 1.0_f32 },
+                    with_alpha(a, if recording || hovered { 190 } else { 85 }),
+                ),
+            );
+            ui.painter().text(
+                Pos2::new(rect.min.x + 12.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(12.5),
+                if recording { a } else { theme::TEXT },
+            );
+            if !recording && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                begin = true;
+            }
+            if recording {
+                if theme::action_button(ui, "取消录制", 88.0, a, false).clicked() {
+                    cancel = true;
+                }
+            } else {
+                if theme::action_button(ui, "修改快捷键", 104.0, a, false).clicked() {
+                    begin = true;
+                }
+                if self.config.hotkey != "Ctrl+Alt+Space"
+                    && theme::action_button(ui, "恢复默认", 88.0, a, false).clicked()
+                {
+                    reset = true;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if let Some(message) = &self.hotkey_error {
+            ui.label(
+                RichText::new(format!("快捷键未生效：{message}"))
+                    .font(FontId::proportional(11.5))
+                    .color(theme::DANGER),
+            );
+        } else if recording {
+            ui.label(
+                RichText::new("正在录制：按下组合键后立即生效，按 Esc 取消。")
+                    .font(FontId::proportional(11.5))
+                    .color(a),
+            );
+        } else if enabled {
+            ui.label(
+                RichText::new(format!("全局快捷键 {} 已生效", self.config.hotkey))
+                    .font(FontId::proportional(11.5))
+                    .color(theme::TEXT_MUTED),
+            );
+        } else {
+            ui.label(
+                RichText::new("全局快捷键已关闭")
+                    .font(FontId::proportional(11.5))
+                    .color(theme::TEXT_MUTED),
+            );
+        }
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("支持字母、数字、F1–F12、空格、Enter、方向键等；至少包含一个 Ctrl、Alt 或 Shift。")
+                .font(FontId::proportional(11.0))
+                .color(theme::TEXT_MUTED),
+        );
+
+        let ctx = ui.ctx().clone();
+        if begin {
+            self.begin_hotkey_recording();
+        } else if cancel {
+            self.cancel_hotkey_recording(&ctx);
+        } else if reset {
+            let previous = self.config.hotkey.clone();
+            self.config.hotkey = "Ctrl+Alt+Space".to_string();
+            save_config(&self.config);
+            #[cfg(windows)]
+            {
+                self.apply_hotkey(&ctx);
+                if self.hotkey_error.is_some() {
+                    self.config.hotkey = previous;
+                    save_config(&self.config);
+                    self.apply_hotkey(&ctx);
+                    if let Some(message) = self.hotkey_error.clone() {
+                        self.show_toast(format!("{message}；已保留原快捷键"));
+                    }
+                } else {
+                    self.show_toast("已恢复默认快捷键 Ctrl+Alt+Space");
+                }
+            }
+        } else if toggle {
+            self.hotkey_recording = false;
+            self.config.hotkey_enabled = !enabled;
+            save_config(&self.config);
+            #[cfg(windows)]
+            {
+                self.apply_hotkey(&ctx);
+                if self.config.hotkey_enabled && self.hotkey_error.is_some() {
+                    self.show_toast("快捷键注册失败，请更换组合键");
+                } else {
+                    self.show_toast(if self.config.hotkey_enabled {
+                        "已开启全局快捷键"
+                    } else {
+                        "已关闭全局快捷键"
+                    });
+                }
+            }
+        }
     }
 
     fn render_appearance_settings(&mut self, ui: &mut egui::Ui, a: Color32) {
@@ -3525,7 +3820,11 @@ impl eframe::App for MenuApp {
         self.poll_background(ctx);
         self.poll_updates(ctx);
         self.handle_close_request(ctx);
-        self.handle_shortcuts(ctx);
+        let recording_this_frame = self.hotkey_recording;
+        self.handle_hotkey_recording(ctx);
+        if !recording_this_frame {
+            self.handle_shortcuts(ctx);
+        }
         self.render_header(ctx);
         self.render_sidebar(ctx);
         self.render_main(ctx);

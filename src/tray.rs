@@ -5,7 +5,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, PostQuitMessage, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    GetForegroundWindow, IsIconic, IsWindowVisible, PostQuitMessage, SetForegroundWindow,
+    ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
 
 /// 系统托盘图标与菜单。必须在拥有窗口消息循环的线程上创建。
@@ -27,6 +28,25 @@ fn show_main_window(window: &AtomicIsize) {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
         let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// 全局快捷键：前台显示时隐藏，否则恢复到前台。
+pub fn toggle_main_window(window: &AtomicIsize) {
+    let raw = window.load(Ordering::Relaxed);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe {
+        if IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetForegroundWindow() == hwnd
+        {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        } else {
+            show_main_window(window);
+        }
     }
 }
 
@@ -92,5 +112,9 @@ impl TrayState {
 
     pub fn attach_window(&self, hwnd: isize) {
         self.main_window.store(hwnd, Ordering::Relaxed);
+    }
+
+    pub fn window_slot(&self) -> Arc<AtomicIsize> {
+        self.main_window.clone()
     }
 }
