@@ -2542,11 +2542,6 @@ impl MenuApp {
                                 .strong()
                                 .color(theme::TEXT),
                         );
-                        ui.label(
-                            RichText::new("来自 GitHub Release 的版本发布说明")
-                                .font(FontId::proportional(11.3))
-                                .color(theme::TEXT_MUTED),
-                        );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::icon_button(ui, Icon::Close, "关闭", false, a, false).clicked() {
@@ -2568,7 +2563,7 @@ impl MenuApp {
                         ui.add(egui::Spinner::new().size(24.0).color(a));
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new("正在从 GitHub Release 读取更新日志…")
+                            RichText::new("正在读取更新日志…")
                                 .font(FontId::proportional(12.0))
                                 .color(theme::TEXT_MUTED),
                         );
@@ -2611,7 +2606,7 @@ impl MenuApp {
                 ui.horizontal(|ui| {
                     if let Some(notes) = &notes {
                         ui.hyperlink_to(
-                            RichText::new("在 GitHub 查看此版本")
+                            RichText::new("查看此版本")
                                 .font(FontId::proportional(11.5))
                                 .color(a),
                             &notes.html_url,
@@ -2619,7 +2614,7 @@ impl MenuApp {
                     } else if self.changelog_error.is_some() {
                         let tag = format!("v{}", update::current_version_text());
                         ui.hyperlink_to(
-                            RichText::new("在 GitHub 查看此版本")
+                            RichText::new("查看此版本")
                                 .font(FontId::proportional(11.5))
                                 .color(a),
                             update::release_page_url(&tag),

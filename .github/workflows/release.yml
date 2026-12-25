@@ -94,6 +94,36 @@ jobs:
           Get-Content dist/latest.json
           Get-Content dist/RELEASE_BODY.md
 
+      - name: Reset release history for the first release
+        if: github.ref_name == 'v1.0.0'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = "${{ github.repository }}"
+          $current = "${{ github.ref_name }}"
+          $releases = gh release list --repo $repo --limit 200 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to list old GitHub releases' }
+          foreach ($tag in @($releases)) {
+            if ($tag -and $tag -ne $current) {
+              Write-Host "Deleting old release $tag"
+              gh release delete $tag --repo $repo --cleanup-tag --yes
+              if ($LASTEXITCODE -ne 0) { throw "Failed to delete old release $tag" }
+            }
+          }
+          $remoteTags = git ls-remote --tags --refs origin
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to list remote tags' }
+          foreach ($line in @($remoteTags)) {
+            if ($line -match 'refs/tags/(.+)$') {
+              $tag = $Matches[1]
+              if ($tag -ne $current) {
+                Write-Host "Deleting old tag $tag"
+                gh api -X DELETE "repos/$repo/git/refs/tags/$tag" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "Failed to delete old tag $tag" }
+              }
+            }
+          }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
