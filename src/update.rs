@@ -10,7 +10,6 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 const REPO: &str = "munanshang/desk-menu";
-const APP_ASSET: &str = "desk-menu.exe";
 const API_LATEST: &str = "https://api.github.com/repos/munanshang/desk-menu/releases/latest";
 
 /// Release API 路线：优先使用可代理 API 的国内镜像，直连作为回退。
@@ -129,6 +128,10 @@ fn asset_download_url(release: &ReleaseInfo, prefix: &str) -> String {
     )
 }
 
+fn installer_asset_name(version: &Version) -> String {
+    format!("DeskMenu-Setup-{version}.exe")
+}
+
 fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     let response = agent
         .get(url)
@@ -153,11 +156,12 @@ fn parse_release(json: &str, current: &Version) -> Result<Option<ReleaseInfo>, S
         return Ok(None);
     }
 
+    let expected_name = installer_asset_name(&version);
     let asset = release
         .assets
         .iter()
-        .find(|asset| asset.name.eq_ignore_ascii_case(APP_ASSET))
-        .ok_or_else(|| format!("发布 {tag} 中没有 {APP_ASSET}"))?;
+        .find(|asset| asset.name.eq_ignore_ascii_case(&expected_name))
+        .ok_or_else(|| format!("发布 {tag} 中没有安装程序 {expected_name}"))?;
     let digest = asset
         .digest
         .as_deref()
@@ -336,7 +340,7 @@ fn download_release(
 ) -> Result<(PathBuf, String), String> {
     let dir = updates_dir().ok_or_else(|| "找不到本地更新目录".to_string())?;
     fs::create_dir_all(&dir).map_err(|err| format!("无法创建更新目录：{err}"))?;
-    let dest = dir.join(format!("desk-menu-v{}.exe", release.version));
+    let dest = dir.join(&release.asset_name);
     if verify_file(&dest, release).is_ok() {
         return Ok((dest, "本地更新缓存".to_string()));
     }
@@ -391,112 +395,44 @@ pub fn spawn_update_job(tx: Sender<UpdateEvent>) {
         });
 }
 
-fn apply_staged_update(payload: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
-    if !payload.is_file() {
-        return Err("下载的更新文件不存在".to_string());
+/// 以静默模式启动已校验的安装程序；安装器会关闭旧进程、覆盖安装并重新打开应用。
+pub fn launch_installer(setup: &Path) -> Result<(), String> {
+    if !setup.is_file() {
+        return Err("下载的安装程序不存在".to_string());
     }
-    let target_name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| APP_ASSET.to_string());
-    let backup = target.with_file_name(format!("{target_name}.old-{}", std::process::id()));
-
-    let mut backed_up = false;
-    for attempt in 0..150 {
-        if !target.exists() {
-            break;
-        }
-        match fs::rename(target, &backup) {
-            Ok(()) => {
-                backed_up = true;
-                break;
-            }
-            Err(err) if attempt == 149 => {
-                return Err(format!("旧版本仍在占用，无法替换：{err}"));
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-
-    let staged = target.with_file_name(format!(".{target_name}.new-{}", std::process::id()));
-    let replace_result = fs::copy(payload, &staged).and_then(|_| fs::rename(&staged, target));
-    if let Err(err) = replace_result {
-        let _ = fs::remove_file(&staged);
-        if backed_up {
-            let _ = fs::rename(&backup, target);
-        }
-        return Err(format!("替换应用程序失败：{err}"));
-    }
-    Ok(backed_up.then_some(backup))
-}
-
-/// 启动新版本副本作为独立更新助手，等待旧进程退出后替换主程序并重新启动。
-pub fn launch_installer(payload: &Path) -> Result<(), String> {
-    let target = std::env::current_exe().map_err(|err| format!("无法获取当前程序路径：{err}"))?;
-    let dir = updates_dir().ok_or_else(|| "找不到本地更新目录".to_string())?;
-    fs::create_dir_all(&dir).map_err(|err| format!("无法创建更新目录：{err}"))?;
-    let helper = dir.join(format!("desk-menu-updater-{}.exe", std::process::id()));
-    fs::copy(payload, &helper).map_err(|err| format!("无法准备更新助手：{err}"))?;
-    let _ = fs::remove_file(dir.join("last-error.txt"));
-
     use std::os::windows::process::CommandExt;
-    std::process::Command::new(&helper)
-        .arg("--apply-update")
-        .arg(payload)
-        .arg(&target)
+    std::process::Command::new(setup)
+        .args([
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/SP-",
+            "/CLOSEAPPLICATIONS",
+        ])
         .creation_flags(0x0800_0000)
         .spawn()
         .map(|_| ())
-        .map_err(|err| format!("无法启动更新助手：{err}"))
+        .map_err(|err| format!("无法启动安装程序：{err}"))
 }
 
-/// 由 `--apply-update <payload> <target>` 调用；成功或失败都会重新打开主程序。
-pub fn run_update_helper(args: &[String]) -> i32 {
-    let Some(payload) = args.first().map(PathBuf::from) else {
-        return 2;
-    };
-    let Some(target) = args.get(1).map(PathBuf::from) else {
-        return 2;
-    };
-    // 给旧窗口一点时间释放互斥/缓存；实际替换时还会重试等待文件解锁。
-    std::thread::sleep(Duration::from_millis(450));
-    let result = apply_staged_update(&payload, &target);
-    if let Err(message) = &result {
-        if let Some(dir) = updates_dir() {
-            let _ = fs::create_dir_all(&dir);
-            let _ = fs::write(dir.join("last-error.txt"), message);
-        }
-    }
-
-    use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new(&target)
-        .creation_flags(0x0800_0000)
-        .spawn();
-
-    if let Ok(Some(backup)) = result {
-        // 旧进程退出后即可删除备份；最多等待几秒。
-        for _ in 0..50 {
-            if fs::remove_file(&backup).is_ok() || !backup.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    0
-}
-
-/// 清理上次更新残留的助手、半成品和旧备份，不影响当前正在使用的主程序。
+/// 清理旧版更新助手残留、半成品、过期安装缓存与旧备份。
 pub fn cleanup_stale_artifacts() {
     if let Some(dir) = updates_dir() {
         if let Ok(entries) = fs::read_dir(&dir) {
+            let keep_setup = format!("DeskMenu-Setup-{}.exe", env!("CARGO_PKG_VERSION"));
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                let is_helper = name.starts_with("desk-menu-updater-");
+                let legacy_helper = name.starts_with("desk-menu-updater-");
+                let legacy_payload = name.starts_with("desk-menu-v") && name.ends_with(".exe");
                 let is_partial = name.ends_with(".part");
-                if is_helper || is_partial {
+                let old_setup = name.starts_with("DeskMenu-Setup-")
+                    && name.ends_with(".exe")
+                    && name != keep_setup;
+                if legacy_helper || legacy_payload || is_partial || old_setup {
                     let _ = fs::remove_file(entry.path());
                 }
             }
+            let _ = fs::remove_file(dir.join("last-error.txt"));
         }
     }
     if let Ok(current) = std::env::current_exe() {
@@ -506,7 +442,7 @@ pub fn cleanup_stale_artifacts() {
                 current
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| APP_ASSET.to_string())
+                    .unwrap_or_else(|| "desk-menu.exe".to_string())
             );
             if let Ok(entries) = fs::read_dir(parent) {
                 for entry in entries.flatten() {
@@ -519,13 +455,6 @@ pub fn cleanup_stale_artifacts() {
     }
 }
 
-pub fn consume_install_error() -> Option<String> {
-    let path = updates_dir()?.join("last-error.txt");
-    let message = fs::read_to_string(&path).ok();
-    let _ = fs::remove_file(&path);
-    message
-}
-
 pub fn current_version_text() -> String {
     app_version()
 }
@@ -536,7 +465,7 @@ mod tests {
 
     fn sample(version: &str, digest: &str) -> String {
         format!(
-            r#"{{"tag_name":"v{version}","draft":false,"prerelease":false,"assets":[{{"name":"desk-menu.exe","size":42,"digest":"sha256:{digest}"}}]}}"#
+            r#"{{"tag_name":"v{version}","draft":false,"prerelease":false,"assets":[{{"name":"DeskMenu-Setup-{version}.exe","size":42,"digest":"sha256:{digest}"}}]}}"#
         )
     }
 
@@ -551,6 +480,7 @@ mod tests {
         assert_eq!(release.tag, "v0.3.0");
         assert_eq!(release.asset_size, 42);
         assert_eq!(release.sha256, digest);
+        assert_eq!(release.asset_name, "DeskMenu-Setup-0.3.0.exe");
     }
 
     #[test]
@@ -568,8 +498,13 @@ mod tests {
     #[test]
     fn rejects_release_without_checksum() {
         let current = Version::parse("0.2.0").unwrap();
-        let json = r#"{"tag_name":"v0.3.0","assets":[{"name":"desk-menu.exe","size":42}]}"#;
+        let json = r#"{"tag_name":"v0.3.0","assets":[{"name":"DeskMenu-Setup-0.3.0.exe","size":42}]}"#;
         assert!(parse_release(json, &current).is_err());
+        let raw_only = format!(
+            r#"{{"tag_name":"v0.3.0","assets":[{{"name":"desk-menu.exe","size":42,"digest":"sha256:{}"}}]}}"#,
+            "a".repeat(64)
+        );
+        assert!(parse_release(&raw_only, &current).is_err());
     }
 
     #[test]
@@ -581,7 +516,7 @@ mod tests {
         let release = ReleaseInfo {
             version: Version::parse("0.3.0").unwrap(),
             tag: "v0.3.0".to_string(),
-            asset_name: APP_ASSET.to_string(),
+            asset_name: "DeskMenu-Setup-0.3.0.exe".to_string(),
             asset_size: 5,
             sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
                 .to_string(),
@@ -597,7 +532,7 @@ mod tests {
         let release = ReleaseInfo {
             version: Version::parse("0.3.0").unwrap(),
             tag: "v0.3.0".to_string(),
-            asset_name: APP_ASSET.to_string(),
+            asset_name: "DeskMenu-Setup-0.3.0.exe".to_string(),
             asset_size: 42,
             sha256: "a".repeat(64),
         };
@@ -605,8 +540,7 @@ mod tests {
             .iter()
             .map(|(_, prefix)| asset_download_url(&release, prefix))
             .collect();
-        let official =
-            "https://github.com/munanshang/desk-menu/releases/download/v0.3.0/desk-menu.exe";
+        let official = "https://github.com/munanshang/desk-menu/releases/download/v0.3.0/DeskMenu-Setup-0.3.0.exe";
         assert!(urls.iter().any(|url| url == official));
         assert_eq!(
             urls[0],
@@ -616,20 +550,4 @@ mod tests {
         assert!(urls.len() >= 4);
     }
 
-    #[test]
-    fn staged_update_replaces_target_and_keeps_backup_for_helper() {
-        let dir =
-            std::env::temp_dir().join(format!("desk-menu-replace-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("desk-menu.exe");
-        let payload = dir.join("payload.exe");
-        fs::write(&target, b"old-version").unwrap();
-        fs::write(&payload, b"new-version").unwrap();
-        let backup = apply_staged_update(&payload, &target).unwrap().unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"new-version");
-        assert_eq!(fs::read(&backup).unwrap(), b"old-version");
-        assert!(payload.exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

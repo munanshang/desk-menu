@@ -67,18 +67,12 @@ jobs:
           $version = $match.Matches[0].Groups[1].Value
           $tag = "${{ github.ref_name }}"
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/desk-menu.exe dist/desk-menu.exe
           $setupName = "DeskMenu-Setup-$version.exe"
           $setupPath = "dist\$setupName"
           if (-not (Test-Path $setupPath)) { throw "Installer not found: $setupPath" }
-          $hash = (Get-FileHash dist/desk-menu.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $size = (Get-Item dist/desk-menu.exe).Length
           $setupHash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $setupSize = (Get-Item $setupPath).Length
-          @(
-            "$setupHash  $setupName",
-            "$hash  desk-menu.exe"
-          ) | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          "$setupHash  $setupName" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
           $manifestObject = [ordered]@{
             version = $version
             tag = $tag
@@ -87,11 +81,6 @@ jobs:
               name = $setupName
               sha256 = $setupHash
               size = $setupSize
-            }
-            asset = [ordered]@{
-              name = 'desk-menu.exe'
-              sha256 = $hash
-              size = $size
             }
           }
           $manifestObject | ConvertTo-Json -Depth 4 | Set-Content dist/latest.json -Encoding utf8NoBOM
@@ -112,11 +101,29 @@ jobs:
             - 自带卸载程序，可在 Windows“已安装的应用”中卸载
 
             ### 自动更新
-            `desk-menu.exe` 是应用内自动更新使用的程序载荷，普通用户无需手动运行它。已安装的 Desk Menu 会在启动时自动检查并下载新版本。
+            已安装的 Desk Menu 会在启动时自动从 GitHub Release 检查并下载新的安装程序，校验 SHA-256 后静默升级并重新启动。普通用户只需下载上面的安装程序。
 
             `latest.json` 与 `SHA256SUMS.txt` 用于校验发布文件完整性。
           files: |
             dist/DeskMenu-Setup-*.exe
-            dist/desk-menu.exe
             dist/SHA256SUMS.txt
             dist/latest.json
+
+      - name: Remove legacy raw executable assets
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = "${{ github.repository }}"
+          $releases = gh api "repos/$repo/releases?per_page=100" --paginate | ConvertFrom-Json
+          foreach ($release in $releases) {
+            $assets = gh api "repos/$repo/releases/$($release.id)/assets?per_page=100" --paginate | ConvertFrom-Json
+            foreach ($asset in $assets) {
+              if ($asset.name -eq 'desk-menu.exe') {
+                Write-Host "Deleting legacy raw asset $($asset.name) from release $($release.tag_name)"
+                gh api -X DELETE "repos/$repo/releases/assets/$($asset.id)"
+                if ($LASTEXITCODE -ne 0) { throw "Failed to delete legacy asset $($asset.id)" }
+              }
+            }
+          }

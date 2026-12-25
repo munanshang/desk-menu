@@ -61,4 +61,4 @@ Name: "{group}\Uninstall Desk Menu"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Desk Menu"; Filename: "{app}\desk-menu.exe"; IconFilename: "{app}\desk-menu.ico"; Comment: "Desk Menu - home app launcher"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\desk-menu.exe"; Description: "{cm:LaunchProgram,Desk Menu}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\desk-menu.exe"; Description: "{cm:LaunchProgram,Desk Menu}"; Flags: nowait postinstall

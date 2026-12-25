@@ -30,23 +30,24 @@ cargo build --release
 ## 数据位置
 
 配置文件和扫描缓存保存在 `%APPDATA%\DeskMenu`。
-已下载的更新缓存与更新助手保存在 `%LOCALAPPDATA%\DeskMenu\updates`。
+已下载的安装程序更新缓存保存在 `%LOCALAPPDATA%\DeskMenu\updates`。
 
 ## 发布与自动更新
 
 推送 `v*` 标签会触发 [release workflow](.github/workflows/release.yml)，在 Windows 上测试、构建并发布以下文件：
 
 - `DeskMenu-Setup-<版本>.exe`：由 [Inno Setup 脚本](installer/desk-menu.iss) 生成的 Windows 安装程序
-- `desk-menu.exe`：应用内自动更新使用的程序载荷（普通用户无需手动下载）
 - `latest.json`
 - `SHA256SUMS.txt`
 
 ```powershell
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.2.3
+git push origin v0.2.3
 ```
 
-应用启动时会读取 GitHub Release 最新版本。发现新版本后会自动通过多条线路下载程序载荷，校验 SHA-256 后显示更新提示；点击“立即更新”会退出旧进程、替换程序并重新启动。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
+应用启动时会读取 GitHub Release 最新版本。发现新版本后会自动通过多条线路下载新的安装程序，校验 SHA-256 后显示更新提示；点击“立即更新”会运行安装程序静默升级并重新启动。也可以在“设置 → 软件更新”中手动检查或关闭自动检查。
+
+> v0.2.2 及更早版本使用旧的裸程序更新格式，需要手动安装一次 v0.2.3 或更新版本；之后即可使用安装程序自动更新。
 
 ## 说明
 

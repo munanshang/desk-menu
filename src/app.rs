@@ -63,7 +63,6 @@ impl MenuApp {
         let (scan_tx, scan_rx) = mpsc::channel();
         let (icon_tx, icon_rx) = mpsc::channel();
         let (update_tx, update_rx) = mpsc::channel();
-        let install_error = update::consume_install_error();
         let auto_check_updates = config.auto_check_updates;
         let mut app = Self {
             config,
@@ -79,12 +78,7 @@ impl MenuApp {
             status: "正在扫描应用…".to_string(),
             scanning: false,
             last_scan: None,
-            toast: install_error.map(|message| {
-                (
-                    format!("上次自动更新失败：{message}"),
-                    Instant::now() + std::time::Duration::from_secs(10),
-                )
-            }),
+            toast: None,
             icon_load_until: None,
             pending_minimize: false,
             new_name: String::new(),
