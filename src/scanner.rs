@@ -74,6 +74,31 @@ fn has_pe_header(path: &Path) -> bool {
     file.read_exact(&mut magic).is_ok() && &magic == b"MZ"
 }
 
+/// Desk Menu 自己不应该出现在可启动应用列表中。
+fn is_self_entry(entry: &AppEntry, current_exe: Option<&Path>) -> bool {
+    let target = Path::new(entry.target.trim());
+    let file_name = target.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if file_name.eq_ignore_ascii_case("desk-menu.exe")
+        || file_name.eq_ignore_ascii_case("deskmenu.exe")
+    {
+        return true;
+    }
+    let Some(current_exe) = current_exe else {
+        return false;
+    };
+    if entry
+        .target
+        .trim()
+        .eq_ignore_ascii_case(&current_exe.to_string_lossy())
+    {
+        return true;
+    }
+    match (std::fs::canonicalize(target), std::fs::canonicalize(current_exe)) {
+        (Ok(target), Ok(current)) => target == current,
+        _ => false,
+    }
+}
+
 /// 自动检测只接受真正的可执行入口；快捷方式指向文件夹、网页(.url)或文档时一律跳过。
 fn is_app_target(target: &str) -> bool {
     let path = Path::new(target);
@@ -164,6 +189,7 @@ pub fn run_scan(
     icon_tx: Sender<IconOutcome>,
 ) {
     let started = Instant::now();
+    let current_exe = std::env::current_exe().ok();
     #[cfg(windows)]
     crate::win::init_com();
 
@@ -237,6 +263,9 @@ pub fn run_scan(
         &mut seen_ids,
         &mut seen_targets,
     );
+
+    // 无论来自开始菜单、桌面、自定义目录还是手动添加，都不展示 Desk Menu 自身。
+    entries.retain(|entry| !is_self_entry(entry, current_exe.as_deref()));
 
     entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
@@ -485,6 +514,7 @@ fn augment_tencent_yyb(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn filters_developer_samples_and_helper_entries() {
@@ -542,5 +572,40 @@ mod tests {
             r"D:\Steam\Steam.exe",
             ""
         ));
+    }
+
+    #[test]
+    fn hides_desk_menu_itself_from_the_launcher_list() {
+        let standard = AppEntry::new(
+            "Desk Menu".to_string(),
+            r"D:\Desk Menu\desk-menu.exe".to_string(),
+            Category::App,
+            "start_menu",
+        );
+        assert!(is_self_entry(&standard, None));
+
+        let dir =
+            std::env::temp_dir().join(format!("desk-menu-self-filter-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("renamed-current.exe");
+        let other = dir.join("other-app.exe");
+        fs::write(&current, b"MZ").unwrap();
+        fs::write(&other, b"MZ").unwrap();
+        let alias = AppEntry::new(
+            "Renamed".to_string(),
+            current.to_string_lossy().to_string(),
+            Category::App,
+            "custom",
+        );
+        let unrelated = AppEntry::new(
+            "Other".to_string(),
+            other.to_string_lossy().to_string(),
+            Category::App,
+            "custom",
+        );
+        assert!(is_self_entry(&alias, Some(&current)));
+        assert!(!is_self_entry(&unrelated, Some(&current)));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
