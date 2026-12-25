@@ -62,6 +62,10 @@ pub enum UpdatePhase {
     Idle,
     Checking,
     UpToDate,
+    Available {
+        release: ReleaseInfo,
+        route: String,
+    },
     Downloading {
         release: ReleaseInfo,
         route: String,
@@ -360,7 +364,7 @@ fn download_release(
     Err(format!("所有更新镜像均下载失败（{}）", errors.join("；")))
 }
 
-/// 后台检查并自动下载新版本；成功后发送 `Ready`，不会擅自重启正在使用的窗口。
+/// 后台检查新版本；只发送检查结果，下载由用户点击版本号旁按钮后开始。
 pub fn spawn_update_job(tx: Sender<UpdateEvent>) {
     let _ = std::thread::Builder::new()
         .name("desk-menu-update".to_string())
@@ -369,24 +373,37 @@ pub fn spawn_update_job(tx: Sender<UpdateEvent>) {
             match check_for_update() {
                 Ok(Some((release, route))) => {
                     let _ = tx.send(UpdateEvent::Available {
-                        release: release.clone(),
+                        release,
                         route,
                     });
-                    match download_release(&release, &tx) {
-                        Ok((path, download_route)) => {
-                            let _ = tx.send(UpdateEvent::Ready {
-                                release,
-                                path,
-                                route: download_route,
-                            });
-                        }
-                        Err(message) => {
-                            let _ = tx.send(UpdateEvent::Failed(message));
-                        }
-                    }
                 }
                 Ok(None) => {
                     let _ = tx.send(UpdateEvent::UpToDate);
+                }
+                Err(message) => {
+                    let _ = tx.send(UpdateEvent::Failed(message));
+                }
+            }
+        });
+}
+
+/// 在应用内下载已发现的版本，持续发送进度，校验成功后发送 `Ready`。
+pub fn spawn_download_job(release: ReleaseInfo, tx: Sender<UpdateEvent>) {
+    let _ = std::thread::Builder::new()
+        .name("desk-menu-update-download".to_string())
+        .spawn(move || {
+            let _ = tx.send(UpdateEvent::Progress {
+                release: release.clone(),
+                route: "连接更新线路…".to_string(),
+                downloaded: 0,
+            });
+            match download_release(&release, &tx) {
+                Ok((path, route)) => {
+                    let _ = tx.send(UpdateEvent::Ready {
+                        release,
+                        path,
+                        route,
+                    });
                 }
                 Err(message) => {
                     let _ = tx.send(UpdateEvent::Failed(message));

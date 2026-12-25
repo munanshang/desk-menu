@@ -53,6 +53,8 @@ pub struct MenuApp {
     update_state: UpdatePhase,
     update_busy: bool,
     update_dismissed: bool,
+    show_add_dialog: bool,
+    add_dialog_error: String,
 }
 
 impl MenuApp {
@@ -95,6 +97,8 @@ impl MenuApp {
             update_state: UpdatePhase::Idle,
             update_busy: false,
             update_dismissed: false,
+            show_add_dialog: false,
+            add_dialog_error: String::new(),
         };
         app.exclude_text = app.config.exclude_keywords.join(", ");
         cc.egui_ctx.request_repaint();
@@ -127,6 +131,22 @@ impl MenuApp {
         update::spawn_update_job(self.update_tx.clone());
     }
 
+    fn start_update_download(&mut self) {
+        if self.update_busy {
+            return;
+        }
+        let UpdatePhase::Available { release, route } = self.update_state.clone() else {
+            return;
+        };
+        self.update_busy = true;
+        self.update_state = UpdatePhase::Downloading {
+            release: release.clone(),
+            route,
+            downloaded: 0,
+        };
+        update::spawn_download_job(release, self.update_tx.clone());
+    }
+
     fn install_ready_update(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         match update::launch_installer(path) {
             Ok(()) => {
@@ -151,12 +171,8 @@ impl MenuApp {
                     self.update_state = UpdatePhase::UpToDate;
                 }
                 UpdateEvent::Available { release, route } => {
-                    self.update_busy = true;
-                    self.update_state = UpdatePhase::Downloading {
-                        release,
-                        route,
-                        downloaded: 0,
-                    };
+                    self.update_busy = false;
+                    self.update_state = UpdatePhase::Available { release, route };
                 }
                 UpdateEvent::Progress {
                     release,
@@ -348,6 +364,14 @@ impl MenuApp {
         self.show_toast(format!("当前平台不支持打开目录：{}", entry.name));
     }
 
+    fn open_add_dialog(&mut self) {
+        self.show_add_dialog = true;
+        self.add_dialog_error.clear();
+        self.new_name.clear();
+        self.new_path.clear();
+        self.new_category = Category::App;
+    }
+
     fn show_toast(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         self.status = msg.clone();
@@ -355,6 +379,9 @@ impl MenuApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.show_add_dialog {
+            return;
+        }
         let (ctrl_k, esc, f5, f11, enter, left, right, up, down, tab) = ctx.input(|i| {
             (
                 i.modifiers.ctrl && i.key_pressed(egui::Key::K),
@@ -586,7 +613,8 @@ impl MenuApp {
                                     .id(egui::Id::new(SEARCH_ID))
                                     .hint_text("搜索应用、软件，或输入拼音首字母…")
                                     .font(FontId::proportional(13.5))
-                                    .frame(false);
+                                    .frame(false)
+                                    .vertical_align(egui::Align::Center);
                                 let text_resp = ui
                                     .scope_builder(
                                         egui::UiBuilder::new()
@@ -768,6 +796,7 @@ impl MenuApp {
                 let compact_sidebar = ui.available_height() < 540.0;
                 let tab_gap = if compact_sidebar { 2.0 } else { 4.0 };
                 let section_gap = if compact_sidebar { 10.0 } else { 14.0 };
+                let row_h = if compact_sidebar { 36.0 } else { 38.0 };
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 ui.label(
                     RichText::new("分类导航")
@@ -790,7 +819,7 @@ impl MenuApp {
                 for (tab, count) in tabs {
                     let active = self.tab == tab;
                     let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 38.0),
+                        Vec2::new(ui.available_width(), row_h),
                         egui::Sense::click(),
                     );
                     let hovered = resp.hovered();
@@ -811,8 +840,8 @@ impl MenuApp {
                     theme::round_rect(ui.painter(), rect, 9.0, fill, stroke);
                     if active {
                         let bar = Rect::from_min_max(
-                            rect.min + Vec2::new(0.0, 8.0),
-                            rect.min + Vec2::new(3.0, 30.0),
+                            Pos2::new(rect.min.x, rect.center().y - 11.0),
+                            Pos2::new(rect.min.x + 3.0, rect.center().y + 11.0),
                         );
                         theme::gradient_h(ui.painter(), bar, a, a2, 1.5);
                     }
@@ -826,12 +855,15 @@ impl MenuApp {
                     crate::icons::draw(
                         ui.painter(),
                         Icon::for_tab(tab),
-                        Rect::from_min_size(rect.min + Vec2::new(12.0, 10.0), Vec2::splat(18.0)),
+                        Rect::from_min_size(
+                            Pos2::new(rect.min.x + 12.0, rect.center().y - 9.5),
+                            Vec2::splat(18.0),
+                        ),
                         icon_color,
                         1.55,
                     );
                     ui.painter().text(
-                        rect.min + Vec2::new(39.0, 9.5),
+                        Pos2::new(rect.min.x + 39.0, rect.center().y - 9.5),
                         egui::Align2::LEFT_TOP,
                         tab.label(),
                         FontId::proportional(13.3),
@@ -844,7 +876,7 @@ impl MenuApp {
                         },
                     );
                     let cnt_rect = Rect::from_min_size(
-                        rect.max - Vec2::new(42.0, 28.0),
+                        Pos2::new(rect.max.x - 42.0, rect.center().y - 9.0),
                         Vec2::new(32.0, 18.0),
                     );
                     theme::round_rect(
@@ -889,7 +921,7 @@ impl MenuApp {
 
                 let settings_active = self.tab == Tab::Settings;
                 let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 38.0),
+                    Vec2::new(ui.available_width(), row_h),
                     egui::Sense::click(),
                 );
                 let hovered = resp.hovered();
@@ -914,20 +946,23 @@ impl MenuApp {
                 );
                 if settings_active {
                     let bar = Rect::from_min_max(
-                        rect.min + Vec2::new(0.0, 8.0),
-                        rect.min + Vec2::new(3.0, 30.0),
+                        Pos2::new(rect.min.x, rect.center().y - 11.0),
+                        Pos2::new(rect.min.x + 3.0, rect.center().y + 11.0),
                     );
                     theme::gradient_h(ui.painter(), bar, a, a2, 1.5);
                 }
                 crate::icons::draw(
                     ui.painter(),
                     Icon::Settings,
-                    Rect::from_min_size(rect.min + Vec2::new(12.0, 10.0), Vec2::splat(18.0)),
+                    Rect::from_min_size(
+                        Pos2::new(rect.min.x + 12.0, rect.center().y - 9.5),
+                        Vec2::splat(18.0),
+                    ),
                     if settings_active { a } else { theme::TEXT_MUTED },
                     1.55,
                 );
                 ui.painter().text(
-                    rect.min + Vec2::new(39.0, 9.5),
+                    Pos2::new(rect.min.x + 39.0, rect.center().y - 9.5),
                     egui::Align2::LEFT_TOP,
                     "设置与目录",
                     FontId::proportional(13.3),
@@ -942,25 +977,18 @@ impl MenuApp {
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 7.0);
-                    ui.label(
-                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .font(FontId::proportional(10.0))
-                            .color(theme::TEXT_MUTED),
-                    );
+                    ui.spacing_mut().item_spacing =
+                        egui::vec2(0.0, if compact_sidebar { 5.0 } else { 7.0 });
+                    self.render_version_update_row(ui);
                     ui.label(
                         RichText::new("Ctrl+K 搜索  ·  Enter 启动")
                             .font(FontId::proportional(10.0))
                             .color(theme::TEXT_MUTED),
                     );
-                    ui.label(
-                        RichText::new("F5 刷新  ·  ★ 收藏")
-                            .font(FontId::proportional(10.0))
-                            .color(theme::TEXT_MUTED),
-                    );
+                    render_f5_hint_row(ui);
                     ui.add_space(10.0);
-                    if let Some(ts) = self.last_scan {
-                        let t = chrono::DateTime::from_timestamp(ts, 0)
+                    if let Some(ts) = self.last_scan.as_ref().filter(|_| !compact_sidebar) {
+                        let t = chrono::DateTime::from_timestamp(*ts, 0)
                             .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
                             .unwrap_or_default();
                         ui.label(
@@ -1055,22 +1083,35 @@ impl MenuApp {
                             fill,
                             Stroke::new(1.0_f32, with_alpha(a, 225)),
                         );
+                        let label_font = FontId::proportional(12.5);
+                        let label_w = ui
+                            .painter()
+                            .layout_no_wrap("添加应用".to_string(), label_font.clone(), theme::ON_ACCENT)
+                            .size()
+                            .x;
+                        let icon_size = 12.0;
+                        let icon_gap = 8.0;
+                        let content_w = icon_size + icon_gap + label_w;
+                        let content_x = rect.center().x - content_w * 0.5;
                         crate::icons::draw(
                             ui.painter(),
                             Icon::Plus,
-                            Rect::from_min_size(rect.min + Vec2::new(16.0, 10.0), Vec2::splat(12.0)),
+                            Rect::from_center_size(
+                                Pos2::new(content_x + icon_size * 0.5, rect.center().y - 0.5),
+                                Vec2::splat(icon_size),
+                            ),
                             theme::ON_ACCENT,
                             1.8,
                         );
                         ui.painter().text(
-                            Pos2::new(rect.min.x + 35.0, rect.center().y),
+                            Pos2::new(content_x + icon_size + icon_gap, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             "添加应用",
-                            FontId::proportional(12.5),
+                            label_font,
                             theme::ON_ACCENT,
                         );
                         if resp.clicked() {
-                            self.tab = Tab::Settings;
+                            self.open_add_dialog();
                         }
                         if !list.is_empty() {
                             ui.label(
@@ -1424,7 +1465,7 @@ impl MenuApp {
                     let hint_w = ui
                         .painter()
                         .layout_no_wrap(
-                            "↑↓ 选择  ·  Enter 启动  ·  Ctrl+K 搜索  ·  F5 刷新  ·  F11 全屏"
+                            "方向键 选择  ·  Enter 启动  ·  Ctrl+K 搜索  ·  F5 刷新  ·  F11 全屏"
                                 .to_owned(),
                             hint_font.clone(),
                             theme::TEXT_MUTED,
@@ -1437,7 +1478,7 @@ impl MenuApp {
                     ui.label(RichText::new(text).font(status_font).color(theme::TEXT_DIM));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new("↑↓ 选择  ·  Enter 启动  ·  Ctrl+K 搜索  ·  F5 刷新  ·  F11 全屏")
+                            RichText::new("方向键 选择  ·  Enter 启动  ·  Ctrl+K 搜索  ·  F5 刷新  ·  F11 全屏")
                                 .font(hint_font)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -1946,6 +1987,376 @@ impl MenuApp {
         });
     }
 
+    fn render_version_update_row(&mut self, ui: &mut egui::Ui) {
+        let a = theme::accent(self.config.accent_index);
+        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let version_font = FontId::proportional(10.0);
+        let version_w = ui
+            .painter()
+            .layout_no_wrap(version.clone(), version_font.clone(), theme::TEXT_MUTED)
+            .size()
+            .x;
+        let (row, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.text(
+            Pos2::new(row.min.x, row.center().y),
+            egui::Align2::LEFT_CENTER,
+            version,
+            version_font,
+            theme::TEXT_MUTED,
+        );
+
+        let pill_x = row.min.x + version_w + 8.0;
+        let center_y = row.center().y;
+        let mut start_download = false;
+        let mut start_install: Option<std::path::PathBuf> = None;
+        match self.update_state.clone() {
+            UpdatePhase::Available { release, .. } => {
+                let rect = Rect::from_min_size(Pos2::new(pill_x, center_y - 11.0), Vec2::new(76.0, 22.0));
+                let resp = ui
+                    .interact(
+                        rect,
+                        ui.make_persistent_id("sidebar_download_update"),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("在应用内下载新版本 v{}", release.version));
+                let hovered = resp.hovered();
+                theme::round_rect(
+                    p,
+                    rect,
+                    8.0,
+                    if hovered {
+                        with_alpha(a, 32)
+                    } else {
+                        with_alpha(a, 18)
+                    },
+                    Stroke::new(
+                        1.0_f32,
+                        with_alpha(a, if hovered { 145 } else { 88 }),
+                    ),
+                );
+                crate::icons::draw(
+                    p,
+                    Icon::Download,
+                    Rect::from_center_size(
+                        Pos2::new(rect.min.x + 16.5, rect.center().y - 0.5),
+                        Vec2::splat(12.0),
+                    ),
+                    a,
+                    1.55,
+                );
+                p.text(
+                    Pos2::new(rect.min.x + 27.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "新版本",
+                    FontId::proportional(11.0),
+                    a,
+                );
+                if resp.clicked() {
+                    start_download = true;
+                }
+            }
+            UpdatePhase::Downloading {
+                release,
+                downloaded,
+                ..
+            } => {
+                let rect = Rect::from_min_size(Pos2::new(pill_x, center_y - 11.0), Vec2::new(110.0, 22.0));
+                let ratio = if release.asset_size > 0 {
+                    (downloaded as f32 / release.asset_size as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                theme::round_rect(
+                    p,
+                    rect,
+                    8.0,
+                    theme::PANEL_ALT,
+                    Stroke::new(1.0_f32, with_alpha(a, 70)),
+                );
+                if ratio > 0.0 {
+                    let fill_w = (rect.width() * ratio).max(16.0).min(rect.width());
+                    theme::round_rect(
+                        p,
+                        Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height())),
+                        8.0,
+                        with_alpha(a, 30),
+                        Stroke::NONE,
+                    );
+                }
+                p.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("下载中 {}%", (ratio * 100.0).round() as u32),
+                    FontId::proportional(10.5),
+                    a,
+                );
+            }
+            UpdatePhase::Ready { release, path, .. } => {
+                let rect = Rect::from_min_size(Pos2::new(pill_x, center_y - 11.0), Vec2::new(92.0, 22.0));
+                let resp = ui
+                    .interact(
+                        rect,
+                        ui.make_persistent_id("sidebar_install_update"),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("重启并更新到 v{}", release.version));
+                let hovered = resp.hovered();
+                theme::round_rect(
+                    p,
+                    rect,
+                    8.0,
+                    if hovered { theme::accent_hover(a) } else { a },
+                    Stroke::new(1.0_f32, with_alpha(a, 225)),
+                );
+                crate::icons::draw(
+                    p,
+                    Icon::Refresh,
+                    Rect::from_center_size(
+                        Pos2::new(rect.min.x + 18.0, rect.center().y - 0.5),
+                        Vec2::splat(12.0),
+                    ),
+                    theme::ON_ACCENT,
+                    1.5,
+                );
+                p.text(
+                    Pos2::new(rect.min.x + 28.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "重启更新",
+                    FontId::proportional(11.0),
+                    theme::ON_ACCENT,
+                );
+                if resp.clicked() {
+                    start_install = Some(path);
+                }
+            }
+            _ => {}
+        }
+
+        if start_download {
+            self.start_update_download();
+        } else if let Some(path) = start_install {
+            let ctx = ui.ctx().clone();
+            self.install_ready_update(&ctx, &path);
+        }
+    }
+
+    fn submit_add_dialog(&mut self) {
+        self.add_dialog_error.clear();
+        let path = self.new_path.trim().to_string();
+        if path.is_empty() {
+            self.add_dialog_error = "请选择或填写程序路径".to_string();
+            return;
+        }
+        let file = std::path::Path::new(&path);
+        if !file.is_file() {
+            self.add_dialog_error = "找不到这个程序文件，请检查路径".to_string();
+            return;
+        }
+        let name = if self.new_name.trim().is_empty() {
+            file.file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_default()
+        } else {
+            self.new_name.trim().to_string()
+        };
+        if name.is_empty() {
+            self.add_dialog_error = "请填写应用名称".to_string();
+            return;
+        }
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.target.eq_ignore_ascii_case(&path))
+        {
+            self.add_dialog_error = "这个程序已经在应用列表中".to_string();
+            return;
+        }
+        let mut entry = AppEntry::new(name.clone(), path, self.new_category, "manual");
+        entry.rebuild_id();
+        self.entries.push(entry);
+        save_cache(&self.entries);
+        self.new_name.clear();
+        self.new_path.clear();
+        self.show_add_dialog = false;
+        self.query.clear();
+        self.tab = Tab::All;
+        self.focus_search = false;
+        self.show_toast(format!("已添加应用：{name}"));
+    }
+
+    fn render_add_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_add_dialog {
+            return;
+        }
+        let a = theme::accent(self.config.accent_index);
+        let mut close = false;
+        let mut submit = false;
+        let mut browse = false;
+        let response = egui::Modal::new(egui::Id::new("desk_menu_add_dialog"))
+            .backdrop_color(with_alpha(Color32::from_rgb(35, 28, 24), 105))
+            .frame(
+                egui::Frame::default()
+                    .fill(theme::CARD)
+                    .stroke(Stroke::new(1.0_f32, with_alpha(a, 115)))
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::same(20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
+                    theme::round_rect(
+                        ui.painter(),
+                        icon_rect,
+                        10.0,
+                        with_alpha(a, 22),
+                        Stroke::NONE,
+                    );
+                    crate::icons::draw(
+                        ui.painter(),
+                        Icon::Plus,
+                        Rect::from_center_size(
+                            Pos2::new(icon_rect.center().x, icon_rect.center().y - 0.5),
+                            Vec2::splat(16.0),
+                        ),
+                        a,
+                        1.8,
+                    );
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("添加应用")
+                                .font(FontId::proportional(18.0))
+                                .strong()
+                                .color(theme::TEXT),
+                        );
+                        ui.label(
+                            RichText::new("选择本机程序并添加到 Desk Menu")
+                                .font(FontId::proportional(11.5))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, Icon::Close, "关闭", false, a, false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+
+                let caption = |text: &str| {
+                    RichText::new(text)
+                        .font(FontId::proportional(11.5))
+                        .color(theme::TEXT_DIM)
+                };
+                ui.label(caption("应用名称"));
+                ui.add_space(5.0);
+                if theme::text_input(
+                    ui,
+                    egui::Id::new("dialog_new_name"),
+                    &mut self.new_name,
+                    "例如：我的阅读",
+                    440.0,
+                    a,
+                )
+                .changed()
+                {
+                    self.add_dialog_error.clear();
+                }
+                ui.add_space(12.0);
+                ui.label(caption("应用分类"));
+                ui.add_space(5.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size = Vec2::new(440.0, 32.0);
+                    egui::ComboBox::from_id_salt("dialog_add_category")
+                        .width(440.0)
+                        .selected_text(self.new_category.label())
+                        .show_ui(ui, |ui| {
+                            for category in [
+                                Category::Game,
+                                Category::App,
+                                Category::Tool,
+                                Category::Media,
+                            ] {
+                                ui.selectable_value(&mut self.new_category, category, category.label());
+                            }
+                        });
+                });
+                ui.add_space(12.0);
+                ui.label(caption("程序路径"));
+                ui.add_space(5.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                    if theme::text_input(
+                        ui,
+                        egui::Id::new("dialog_new_path"),
+                        &mut self.new_path,
+                        "选择 .exe / .lnk，或输入完整路径",
+                        372.0,
+                        a,
+                    )
+                    .changed()
+                    {
+                        self.add_dialog_error.clear();
+                    }
+                    if theme::action_button(ui, "浏览…", 60.0, a, false).clicked() {
+                        browse = true;
+                    }
+                });
+                if !self.add_dialog_error.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(&self.add_dialog_error)
+                            .font(FontId::proportional(11.5))
+                            .color(theme::DANGER),
+                    );
+                }
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                        if theme::action_button(ui, "添加应用", 96.0, a, true).clicked() {
+                            submit = true;
+                        }
+                        if theme::action_button(ui, "取消", 72.0, a, false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        if response.backdrop_response.clicked()
+            || ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            close = true;
+        }
+        if browse {
+            #[cfg(windows)]
+            if let Some(path) = crate::win::pick_file() {
+                self.new_path = path.clone();
+                if self.new_name.trim().is_empty() {
+                    self.new_name = std::path::Path::new(&path)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                }
+                self.add_dialog_error.clear();
+            }
+        }
+        if submit {
+            self.submit_add_dialog();
+        } else if close {
+            self.show_add_dialog = false;
+            self.add_dialog_error.clear();
+        }
+    }
+
     fn update_status(&self, a: Color32) -> (String, Color32) {
         let current = update::current_version_text();
         match &self.update_state {
@@ -1955,6 +2366,13 @@ impl MenuApp {
             ),
             UpdatePhase::Checking => ("正在检查新版本…".to_string(), a),
             UpdatePhase::UpToDate => (format!("已是最新版本 v{current}"), a),
+            UpdatePhase::Available { release, .. } => (
+                format!(
+                    "发现新版本 v{} · 点击左下角版本旁的下载按钮获取",
+                    release.version
+                ),
+                a,
+            ),
             UpdatePhase::Downloading {
                 release,
                 route,
@@ -1992,13 +2410,15 @@ impl MenuApp {
             _ => None,
         };
         let busy = self.update_busy;
+        let available = matches!(self.update_state, UpdatePhase::Available { .. });
         let mut install = false;
+        let mut download = false;
         let mut recheck = false;
 
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, tone);
-            let button_w = if ready_path.is_some() {
+            let button_w = if ready_path.is_some() || available {
                 118.0
             } else if busy {
                 0.0
@@ -2019,6 +2439,16 @@ impl MenuApp {
                 {
                     install = true;
                 }
+            } else if available {
+                if ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::action_button(ui, "下载新版本", 118.0, a, true)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    download = true;
+                }
             } else if !busy
                 && ui
                     .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2035,7 +2465,7 @@ impl MenuApp {
             if theme::toggle_chip(
                 ui,
                 self.config.auto_check_updates,
-                "启动时自动检查并下载更新",
+                "启动时自动检查更新",
                 a,
             )
             .clicked()
@@ -2054,6 +2484,8 @@ impl MenuApp {
             if let Some(path) = ready_path.as_deref() {
                 self.install_ready_update(ui.ctx(), path);
             }
+        } else if download {
+            self.start_update_download();
         } else if recheck {
             self.start_update_check();
         }
@@ -2149,6 +2581,38 @@ impl MenuApp {
             self.update_dismissed = true;
         }
     }
+}
+
+fn render_f5_hint_row(ui: &mut egui::Ui) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 16.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let font = FontId::proportional(10.0);
+            ui.label(
+                RichText::new("F5 刷新  ·")
+                    .font(font.clone())
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            let (icon_rect, _) =
+                ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+            crate::icons::draw(
+                ui.painter(),
+                Icon::StarFilled,
+                icon_rect.shrink(0.5),
+                theme::TEXT_MUTED,
+                1.0,
+            );
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new("收藏")
+                    .font(font)
+                    .color(theme::TEXT_MUTED),
+            );
+        },
+    );
 }
 
 fn section(
@@ -2335,6 +2799,7 @@ impl eframe::App for MenuApp {
         self.render_main(ctx);
         self.render_footer(ctx);
         self.render_update_banner(ctx);
+        self.render_add_dialog(ctx);
     }
 }
 
