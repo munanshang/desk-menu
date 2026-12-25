@@ -1,6 +1,6 @@
 [package]
 name = "desk-menu"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "家用桌面应用启动中心 (Rust + egui)"
 
@@ -17,6 +17,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] 
 sha2 = "0.11"
 semver = "1"
 raw-window-handle = "0.6"
+tray-icon = { version = "0.27", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

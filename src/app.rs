@@ -60,6 +60,9 @@ pub struct MenuApp {
     changelog_error: Option<String>,
     show_add_dialog: bool,
     add_dialog_error: String,
+    #[cfg(windows)]
+    tray: Option<crate::tray::TrayState>,
+    allow_exit: bool,
 }
 
 impl MenuApp {
@@ -119,9 +122,30 @@ impl MenuApp {
             changelog_error: None,
             show_add_dialog: false,
             add_dialog_error: String::new(),
+            #[cfg(windows)]
+            tray: None,
+            allow_exit: false,
         };
         app.exclude_text = app.config.exclude_keywords.join(", ");
         cc.egui_ctx.request_repaint();
+        #[cfg(windows)]
+        {
+            if let Err(message) = crate::autostart::apply(app.config.auto_start) {
+                app.show_toast(format!("开机自启设置失败：{message}"));
+            }
+            match crate::tray::TrayState::new(&cc.egui_ctx) {
+                Ok(tray) => app.tray = Some(tray),
+                Err(message) => {
+                    app.show_toast(format!("托盘图标创建失败：{message}"));
+                    cc.egui_ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+            }
+            if std::env::args().any(|arg| arg == "--startup") && app.tray.is_some() {
+                cc.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
         app.start_scan();
         if auto_check_updates {
             app.start_update_check();
@@ -142,6 +166,27 @@ impl MenuApp {
         std::thread::spawn(move || {
             crate::scanner::run_scan(cfg, cached, tx, itx);
         });
+    }
+
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            return;
+        }
+        self.allow_exit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        #[cfg(windows)]
+        if !self.allow_exit && self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_to_tray(ctx);
+        }
     }
 
     fn start_update_check(&mut self) {
@@ -174,6 +219,7 @@ impl MenuApp {
     fn install_ready_update(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         match update::launch_installer(path) {
             Ok(()) => {
+                self.allow_exit = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(message) => {
@@ -743,8 +789,8 @@ impl MenuApp {
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-                            if theme::icon_button(ui, Icon::Close, "关闭", false, a, true).clicked() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            if theme::icon_button(ui, Icon::Close, "隐藏到系统托盘", false, a, true).clicked() {
+                                self.hide_to_tray(ctx);
                             }
                             let max_icon = if self.maximized { Icon::Restore } else { Icon::Maximize };
                             if theme::icon_button(
@@ -1569,6 +1615,15 @@ impl MenuApp {
 
                     section(
                         ui,
+                        "启动与托盘",
+                        "开机自启与后台驻留设置",
+                        a,
+                        |ui| self.render_startup_settings(ui, a),
+                    );
+                    ui.add_space(10.0);
+
+                    section(
+                        ui,
                         "外观风格",
                         "主题色、卡片密度与显示选项",
                         a,
@@ -1622,6 +1677,41 @@ impl MenuApp {
                     ui.add_space(20.0);
                 });
             });
+    }
+
+    fn render_startup_settings(&mut self, ui: &mut egui::Ui, a: Color32) {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        let enabled = self.config.auto_start;
+        ui.horizontal(|ui| {
+            if theme::toggle_chip(ui, enabled, "开机自动启动", a).clicked() {
+                let desired = !enabled;
+                match crate::autostart::apply(desired) {
+                    Ok(()) => {
+                        self.config.auto_start = desired;
+                        save_config(&self.config);
+                        self.show_toast(if desired {
+                            "已开启开机自动启动"
+                        } else {
+                            "已关闭开机自动启动"
+                        });
+                    }
+                    Err(message) => {
+                        self.show_toast(format!("开机自启设置失败：{message}"));
+                    }
+                }
+            }
+            ui.label(
+                RichText::new("登录 Windows 后在系统托盘自动运行，默认开启")
+                    .font(FontId::proportional(11.5))
+                    .color(theme::TEXT_MUTED),
+            );
+        });
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("关闭主窗口时隐藏到系统托盘；左键点击托盘图标恢复窗口，右键菜单可退出。")
+                .font(FontId::proportional(11.5))
+                .color(theme::TEXT_MUTED),
+        );
     }
 
     fn render_appearance_settings(&mut self, ui: &mut egui::Ui, a: Color32) {
@@ -2525,24 +2615,34 @@ impl MenuApp {
                         1.2,
                     );
                     ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        let title = match notes.as_ref() {
-                            Some(notes) if !notes.name.trim().is_empty() => {
-                                notes.name.trim().to_string()
-                            }
-                            Some(notes) => format!("Desk Menu {} 更新日志", notes.tag),
-                            None => format!(
-                                "Desk Menu v{} 更新日志",
-                                update::current_version_text()
-                            ),
-                        };
-                        ui.label(
-                            RichText::new(title)
-                                .font(FontId::proportional(17.0))
-                                .strong()
-                                .color(theme::TEXT),
-                        );
-                    });
+                    let title = match notes.as_ref() {
+                        Some(notes) if !notes.name.trim().is_empty() => {
+                            notes.name.trim().to_string()
+                        }
+                        Some(notes) => format!("Desk Menu {} 更新日志", notes.tag),
+                        None => format!(
+                            "Desk Menu v{} 更新日志",
+                            update::current_version_text()
+                        ),
+                    };
+                    let title_galley = ui.painter().layout_no_wrap(
+                        title,
+                        FontId::proportional(17.0),
+                        theme::TEXT,
+                    );
+                    let title_size = title_galley.size();
+                    let (title_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(title_size.x, tile.height()),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().galley(
+                        Pos2::new(
+                            title_rect.min.x,
+                            title_rect.center().y - title_size.y * 0.5 + 0.8,
+                        ),
+                        title_galley,
+                        theme::TEXT,
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::icon_button(ui, Icon::Close, "关闭", false, a, false).clicked() {
                             close = true;
@@ -3392,6 +3492,9 @@ impl eframe::App for MenuApp {
                         win.hwnd.get() as *mut std::ffi::c_void,
                     );
                     crate::win::configure_borderless(hwnd);
+                    if let Some(tray) = &self.tray {
+                        tray.attach_window(win.hwnd.get() as isize);
+                    }
                 }
             }
         }
@@ -3421,6 +3524,7 @@ impl eframe::App for MenuApp {
         theme::apply_theme(ctx, self.config.accent_index);
         self.poll_background(ctx);
         self.poll_updates(ctx);
+        self.handle_close_request(ctx);
         self.handle_shortcuts(ctx);
         self.render_header(ctx);
         self.render_sidebar(ctx);

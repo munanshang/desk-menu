@@ -144,6 +144,8 @@ pub struct Config {
     pub minimize_on_launch: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
     /// 上一次运行的版本；用于升级后首次启动展示更新日志。
     #[serde(default)]
     pub last_run_version: Option<String>,
@@ -197,6 +199,7 @@ impl Default for Config {
             show_description: default_true(),
             minimize_on_launch: false,
             auto_check_updates: true,
+            auto_start: true,
             last_run_version: None,
         }
     }
@@ -416,4 +419,16 @@ pub fn should_exclude(name: &str, path: &str, excludes: &[String]) -> bool {
     excludes
         .iter()
         .any(|k| !k.trim().is_empty() && text.contains(&k.trim().to_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_defaults_to_auto_start_enabled() {
+        let config: Config = serde_json::from_str("{}").unwrap();
+        assert!(config.auto_start);
+        assert!(config.auto_check_updates);
+    }
 }

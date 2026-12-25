@@ -1,9 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(windows)]
+mod autostart;
 mod icons;
 mod model;
 mod scanner;
+#[cfg(windows)]
+mod tray;
 #[cfg(windows)]
 mod win;
 mod yyb;
@@ -16,12 +20,14 @@ fn main() -> eframe::Result<()> {
     update::cleanup_stale_artifacts();
 
     let cfg = model::load_config();
+    let startup_launch = std::env::args().any(|arg| arg == "--startup");
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DESK MENU · 我的桌面")
         .with_decorations(false)
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([960.0, 620.0])
         .with_icon(icons::app_icon_data())
+        .with_visible(!startup_launch)
         .with_maximized(cfg.start_maximized);
     if cfg.always_on_top {
         viewport = viewport.with_always_on_top();
