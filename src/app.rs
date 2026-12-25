@@ -2050,7 +2050,7 @@ impl MenuApp {
                 save_config(&self.config);
             }
             ui.label(
-                RichText::new("GitHub 直连 → gh-proxy → ghproxy.net → ghfast")
+                RichText::new("gh-proxy → ghproxy.net → GitHub 直连 → ghfast")
                     .font(FontId::proportional(10.5))
                     .color(theme::TEXT_MUTED),
             );

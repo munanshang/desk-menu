@@ -13,18 +13,18 @@ const REPO: &str = "munanshang/desk-menu";
 const APP_ASSET: &str = "desk-menu.exe";
 const API_LATEST: &str = "https://api.github.com/repos/munanshang/desk-menu/releases/latest";
 
-/// Release API 路线：GitHub 直连 + 可代理 API 的国内镜像。
+/// Release API 路线：优先使用可代理 API 的国内镜像，直连作为回退。
 const METADATA_ROUTES: &[(&str, &str)] = &[
-    ("GitHub 直连", ""),
     ("gh-proxy", "https://gh-proxy.com/"),
+    ("GitHub 直连", ""),
     ("ghfast", "https://ghfast.top/"),
 ];
 
 /// Release 资产下载路线：按顺序尝试，任一成功且校验通过即停止。
 const DOWNLOAD_ROUTES: &[(&str, &str)] = &[
-    ("GitHub 直连", ""),
     ("gh-proxy", "https://gh-proxy.com/"),
     ("ghproxy.net", "https://ghproxy.net/"),
+    ("GitHub 直连", ""),
     ("ghfast", "https://ghfast.top/"),
 ];
 
@@ -259,9 +259,10 @@ fn download_one(
     release: &ReleaseInfo,
     tx: &Sender<UpdateEvent>,
 ) -> Result<(), String> {
+    let overall_timeout = if route == "GitHub 直连" { 60 } else { 180 };
     let response = agent
         .get(url)
-        .timeout(Duration::from_secs(240))
+        .timeout(Duration::from_secs(overall_timeout))
         .call()
         .map_err(|err| err.to_string())?;
     if let Some(length) = response
@@ -604,11 +605,14 @@ mod tests {
             .iter()
             .map(|(_, prefix)| asset_download_url(&release, prefix))
             .collect();
+        let official =
+            "https://github.com/munanshang/desk-menu/releases/download/v0.3.0/desk-menu.exe";
+        assert!(urls.iter().any(|url| url == official));
         assert_eq!(
             urls[0],
-            "https://github.com/munanshang/desk-menu/releases/download/v0.3.0/desk-menu.exe"
+            format!("https://gh-proxy.com/{official}")
         );
-        assert!(urls.iter().skip(1).all(|url| url.starts_with("https://")));
+        assert!(urls.iter().all(|url| url.starts_with("https://")));
         assert!(urls.len() >= 4);
     }
 
