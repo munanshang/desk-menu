@@ -57,6 +57,21 @@ git push origin v1.0.1
 
 > v1.0.0 是重置发布历史后的首个正式版本。使用早期测试版本的用户建议手动安装一次 v1.0.0，之后即可通过安装程序更新。
 
+## 官网与文档
+
+官方网站和中文使用指南位于 [`docs/`](docs/index.md)，使用 [VitePress](https://vitepress.dev/) 构建。站点包含产品首页、下载页、快速开始、功能一览和常见问题。
+
+```powershell
+cd docs
+npm ci
+npm run docs:dev     # 本地预览
+npm run docs:build   # 构建到 docs/.vitepress/dist
+```
+
+仓库附带手动触发的 [Pages 部署工作流](.github/workflows/pages.yml)。在 GitHub 仓库的 **Settings → Pages** 中将 Source 设为 **GitHub Actions** 后，在 Actions 中运行 **Deploy website** 即可发布。仓库默认按项目站点路径 `/desk-menu/` 构建，预期访问地址为 `https://munanshang.github.io/desk-menu/`。
+
+如果使用自定义域名并部署在根路径，构建前设置 `DOCS_BASE=/` 即可（例如 `$env:DOCS_BASE='/'` 后执行 `npm run docs:build`）。日常代码推送不会触发版本发布，官网部署与版本发布相互独立。
+
 ## 说明
 
 - 腾讯应用宝分类只显示通过应用宝安装的 APK 应用；应用宝商店本身仍保留在“全部应用”和“日常软件”中。

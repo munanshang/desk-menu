@@ -62,3 +62,6 @@ Name: "{autodesktop}\Desk Menu"; Filename: "{app}\desk-menu.exe"; IconFilename: 
 
 [Run]
 Filename: "{app}\desk-menu.exe"; Description: "{cm:LaunchProgram,Desk Menu}"; Flags: nowait postinstall
+
+[UninstallRun]
+Filename: "{sys}\reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v DeskMenu /f"; Flags: runhidden; RunOnceId: "RemoveDeskMenuAutoStart"
