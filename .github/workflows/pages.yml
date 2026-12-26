@@ -38,6 +38,8 @@ jobs:
 
       - name: Build website
         working-directory: docs
+        env:
+          DOCS_BASE: "/"
         run: npm run docs:build
 
       - name: Configure Pages

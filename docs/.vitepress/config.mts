@@ -1,9 +1,9 @@
 import { defineConfig } from 'vitepress'
 
 const repository = 'https://github.com/munanshang/desk-menu'
-// GitHub 项目站点默认地址为 https://<user>.github.io/desk-menu/
-// 使用自定义域名时，可在构建前设置 DOCS_BASE=/
-const base = (process.env.DOCS_BASE || '/desk-menu/').replace(/\/?$/, '/')
+// 官网部署在自定义域名根路径 https://deskmenu.qishuai.top/
+// 如改用 https://<user>.github.io/desk-menu/，可在构建前设置 DOCS_BASE=/desk-menu/
+const base = (process.env.DOCS_BASE || '/').replace(/\/?$/, '/')
 const publicAsset = (name: string) => `${base}${name}`
 
 export default defineConfig({
